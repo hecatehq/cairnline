@@ -178,7 +178,9 @@ func TestMCPTools_ProjectListStructuredContent(t *testing.T) {
 
 	type listResponse struct {
 		Result struct {
-			StructuredContent []core.Project `json:"structuredContent"`
+			StructuredContent struct {
+				Items []core.Project `json:"items"`
+			} `json:"structuredContent"`
 		} `json:"result"`
 	}
 	list := func() (listResponse, string) {
@@ -197,10 +199,10 @@ func TestMCPTools_ProjectListStructuredContent(t *testing.T) {
 	}
 
 	empty, emptyRaw := list()
-	if len(empty.Result.StructuredContent) != 0 {
-		t.Fatalf("empty structured projects = %+v, want empty list", empty.Result.StructuredContent)
+	if len(empty.Result.StructuredContent.Items) != 0 {
+		t.Fatalf("empty structured projects = %+v, want empty list", empty.Result.StructuredContent.Items)
 	}
-	if !strings.Contains(emptyRaw, `"structuredContent":[]`) {
+	if !strings.Contains(emptyRaw, `"structuredContent":{"items":[]}`) {
 		t.Fatalf("empty projects response = %s, want structuredContent empty array", emptyRaw)
 	}
 
@@ -209,8 +211,8 @@ func TestMCPTools_ProjectListStructuredContent(t *testing.T) {
 		t.Fatalf("CreateProject() error = %v", err)
 	}
 	got, _ := list()
-	if len(got.Result.StructuredContent) != 1 || got.Result.StructuredContent[0].ID != created.ID || got.Result.StructuredContent[0].Name != "Portable coordination" {
-		t.Fatalf("structured projects = %+v, want created project %s", got.Result.StructuredContent, created.ID)
+	if len(got.Result.StructuredContent.Items) != 1 || got.Result.StructuredContent.Items[0].ID != created.ID || got.Result.StructuredContent.Items[0].Name != "Portable coordination" {
+		t.Fatalf("structured projects = %+v, want created project %s", got.Result.StructuredContent.Items, created.ID)
 	}
 }
 
@@ -295,7 +297,11 @@ func TestMCPTools_CoordinationListsStructuredContent(t *testing.T) {
 		if err := json.Unmarshal(output.Bytes(), &response); err != nil {
 			t.Fatalf("decode %s response: %v\n%s", name, err, output.String())
 		}
-		return response.Result.StructuredContent, output.String()
+		var result struct{ Items json.RawMessage }
+		if err := json.Unmarshal(response.Result.StructuredContent, &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.Items, output.String()
 	}
 	assertEmpty := func(id int, name string, arguments any) {
 		t.Helper()
@@ -303,7 +309,7 @@ func TestMCPTools_CoordinationListsStructuredContent(t *testing.T) {
 		if string(raw) != "[]" {
 			t.Fatalf("%s empty structuredContent = %s, want []\n%s", name, string(raw), body)
 		}
-		if !strings.Contains(body, `"structuredContent":[]`) {
+		if !strings.Contains(body, `"structuredContent":{"items":[]}`) {
 			t.Fatalf("%s empty response = %s, want structuredContent empty array", name, body)
 		}
 	}
@@ -764,14 +770,16 @@ func TestMCPTools_AssignmentPullLifecycle(t *testing.T) {
 	}
 	var nextResponse struct {
 		Result struct {
-			StructuredContent []core.Assignment `json:"structuredContent"`
+			StructuredContent struct {
+				Items []core.Assignment `json:"items"`
+			} `json:"structuredContent"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(output.Bytes(), &nextResponse); err != nil {
 		t.Fatalf("next assignments response did not unmarshal: %v\n%s", err, output.String())
 	}
-	if len(nextResponse.Result.StructuredContent) != 1 || nextResponse.Result.StructuredContent[0].ID != assignmentID {
-		t.Fatalf("next assignments = %+v, want assignment %s", nextResponse.Result.StructuredContent, assignmentID)
+	if len(nextResponse.Result.StructuredContent.Items) != 1 || nextResponse.Result.StructuredContent.Items[0].ID != assignmentID {
+		t.Fatalf("next assignments = %+v, want assignment %s", nextResponse.Result.StructuredContent.Items, assignmentID)
 	}
 
 	input = strings.NewReader(
@@ -1542,14 +1550,16 @@ func TestMCPTools_MemoryEntryLifecycle(t *testing.T) {
 	}
 	var listResponse struct {
 		Result struct {
-			StructuredContent []core.MemoryEntry `json:"structuredContent"`
+			StructuredContent struct {
+				Items []core.MemoryEntry `json:"items"`
+			} `json:"structuredContent"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(output.Bytes(), &listResponse); err != nil {
 		t.Fatalf("list response did not unmarshal: %v\n%s", err, output.String())
 	}
-	if len(listResponse.Result.StructuredContent) != 1 || listResponse.Result.StructuredContent[0].ID != memoryID {
-		t.Fatalf("listed memory entries = %+v, want created entry", listResponse.Result.StructuredContent)
+	if len(listResponse.Result.StructuredContent.Items) != 1 || listResponse.Result.StructuredContent.Items[0].ID != memoryID {
+		t.Fatalf("listed memory entries = %+v, want created entry", listResponse.Result.StructuredContent.Items)
 	}
 
 	input = toolRequest(t, 3, "memory_entries.get", map[string]any{
@@ -1673,14 +1683,16 @@ func TestMCPTools_MemoryCandidateDecisionLifecycle(t *testing.T) {
 	}
 	var listResponse struct {
 		Result struct {
-			StructuredContent []core.MemoryCandidate `json:"structuredContent"`
+			StructuredContent struct {
+				Items []core.MemoryCandidate `json:"items"`
+			} `json:"structuredContent"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(output.Bytes(), &listResponse); err != nil {
 		t.Fatalf("list response did not unmarshal: %v\n%s", err, output.String())
 	}
-	if len(listResponse.Result.StructuredContent) != 1 || listResponse.Result.StructuredContent[0].ID != candidateID || len(listResponse.Result.StructuredContent[0].SourceRefs) != 1 {
-		t.Fatalf("listed candidates = %+v, want created candidate with source ref", listResponse.Result.StructuredContent)
+	if len(listResponse.Result.StructuredContent.Items) != 1 || listResponse.Result.StructuredContent.Items[0].ID != candidateID || len(listResponse.Result.StructuredContent.Items[0].SourceRefs) != 1 {
+		t.Fatalf("listed candidates = %+v, want created candidate with source ref", listResponse.Result.StructuredContent.Items)
 	}
 
 	input = toolRequest(t, 3, "memory_candidates.get", map[string]any{
@@ -1859,14 +1871,16 @@ func TestMCPTools_ContextSources(t *testing.T) {
 	}
 	var listResponse struct {
 		Result struct {
-			StructuredContent []core.Source `json:"structuredContent"`
+			StructuredContent struct {
+				Items []core.Source `json:"items"`
+			} `json:"structuredContent"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(output.Bytes(), &listResponse); err != nil {
 		t.Fatalf("decode list context sources response: %v\n%s", err, output.String())
 	}
-	if len(listResponse.Result.StructuredContent) != 1 || listResponse.Result.StructuredContent[0].ID != "src_agents" || !strings.Contains(output.String(), "disabled") {
-		t.Fatalf("listed context sources = %+v response=%s, want disabled src_agents", listResponse.Result.StructuredContent, output.String())
+	if len(listResponse.Result.StructuredContent.Items) != 1 || listResponse.Result.StructuredContent.Items[0].ID != "src_agents" || !strings.Contains(output.String(), "disabled") {
+		t.Fatalf("listed context sources = %+v response=%s, want disabled src_agents", listResponse.Result.StructuredContent.Items, output.String())
 	}
 
 	input = toolRequest(t, 4, "context_sources.delete", map[string]any{"project_id": project.ID, "source_id": "src_agents"})
@@ -1953,14 +1967,16 @@ func TestMCPTools_Roots(t *testing.T) {
 	}
 	var listResponse struct {
 		Result struct {
-			StructuredContent []core.Root `json:"structuredContent"`
+			StructuredContent struct {
+				Items []core.Root `json:"items"`
+			} `json:"structuredContent"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(output.Bytes(), &listResponse); err != nil {
 		t.Fatalf("decode list roots response: %v\n%s", err, output.String())
 	}
-	if len(listResponse.Result.StructuredContent) != 1 || listResponse.Result.StructuredContent[0].ID != "root_main" || !strings.Contains(output.String(), "inactive") {
-		t.Fatalf("listed roots = %+v response=%s, want inactive root_main", listResponse.Result.StructuredContent, output.String())
+	if len(listResponse.Result.StructuredContent.Items) != 1 || listResponse.Result.StructuredContent.Items[0].ID != "root_main" || !strings.Contains(output.String(), "inactive") {
+		t.Fatalf("listed roots = %+v response=%s, want inactive root_main", listResponse.Result.StructuredContent.Items, output.String())
 	}
 
 	input = toolRequest(t, 4, "roots.delete", map[string]any{"project_id": project.ID, "root_id": "root_main"})
@@ -2033,16 +2049,18 @@ hecate:
 	}
 	var discoverResponse struct {
 		Result struct {
-			StructuredContent []core.ProjectSkill `json:"structuredContent"`
+			StructuredContent struct {
+				Items []core.ProjectSkill `json:"items"`
+			} `json:"structuredContent"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(output.Bytes(), &discoverResponse); err != nil {
 		t.Fatalf("discover response did not unmarshal: %v\n%s", err, output.String())
 	}
-	if len(discoverResponse.Result.StructuredContent) != 1 || discoverResponse.Result.StructuredContent[0].ID != "backend" {
-		t.Fatalf("structured discovered skills = %+v, want backend", discoverResponse.Result.StructuredContent)
+	if len(discoverResponse.Result.StructuredContent.Items) != 1 || discoverResponse.Result.StructuredContent.Items[0].ID != "backend" {
+		t.Fatalf("structured discovered skills = %+v, want backend", discoverResponse.Result.StructuredContent.Items)
 	}
-	discovered := discoverResponse.Result.StructuredContent[0]
+	discovered := discoverResponse.Result.StructuredContent.Items[0]
 	if strings.Join(discovered.SuggestedTools, ",") != "file.read,git.diff" || discovered.RequiredPermissions.Tools == nil || !*discovered.RequiredPermissions.Tools || discovered.RequiredPermissions.Writes == nil || *discovered.RequiredPermissions.Writes {
 		t.Fatalf("structured discovered skill = %+v, want capability metadata", discovered)
 	}

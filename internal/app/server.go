@@ -13,6 +13,8 @@ func NewServer(service *core.Service, version string) *mcp.Server {
 	)
 	RegisterTools(server, service, version)
 	RegisterResources(server, service)
-	RegisterApps(server, ProjectStatusApp())
+	if app := ProjectStatusApp(); app.HTML != "" {
+		RegisterApps(server, app)
+	}
 	return server
 }

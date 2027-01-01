@@ -51,6 +51,7 @@ func EvaluateWorkItemCloseoutReadiness(workItem WorkItem, assignments []Assignme
 		CompletedAssignments: 0,
 	}
 	assignmentsByID := assignmentsByID(assignments)
+	assignments = CurrentAssignments(assignments)
 	closed := workItemClosed(workItem.Status)
 	for _, assignment := range assignments {
 		status := assignmentCloseoutStatus(assignment)
@@ -152,6 +153,16 @@ func assignmentsByID(assignments []Assignment) map[string]Assignment {
 	for _, assignment := range assignments {
 		out[assignment.ID] = assignment
 	}
+	for _, a := range CurrentAssignments(assignments) {
+		for prev := a.ReplacesAssignmentID; prev != ""; {
+			parent, ok := out[prev]
+			if !ok || parent.ID == a.ID {
+				break
+			}
+			out[prev] = a
+			prev = parent.ReplacesAssignmentID
+		}
+	}
 	return out
 }
 
@@ -171,7 +182,7 @@ func isActiveCloseoutAssignmentStatus(status string) bool {
 func assignmentHasCloseoutEvidence(assignment Assignment, evidence []Evidence) bool {
 	for _, item := range evidence {
 		assignmentID := strings.TrimSpace(item.AssignmentID)
-		if assignmentID == "" || assignmentID == assignment.ID {
+		if (assignmentID == "" && assignment.ReplacesAssignmentID == "") || assignmentID == assignment.ID {
 			return true
 		}
 	}

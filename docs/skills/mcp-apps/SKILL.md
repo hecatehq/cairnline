@@ -97,7 +97,7 @@ The built bundle `internal/app/views/dist/project-status.html` is **gitignored**
 not committed (mirroring Hecate's `ui/dist`). `dist/.gitkeep` is committed and
 the Go side uses a **directory** embed `//go:embed all:views/dist` so `go build`
 compiles on a clean checkout with no JS toolchain; when only `.gitkeep` is
-present, the app serves a minimal "view not built" placeholder (same strict CSP).
+present, skip registration and UI tags. Only advertise complete embedded views.
 A single-file embed of an absent file is a hard compile error — that is why the
 directory + placeholder pattern is used. CI and release run `bun run build`
 before the Go build so shipped binaries embed the real view.
@@ -111,8 +111,7 @@ rebuild after editing `src/` — is a hard, immediate `go test` failure:
   scheme = outer sha256 of, per file, `relpath + "\n" + hex(sha256(bytes)) + "\n"`
   (see `injectSrcHash` in `vite.config.ts`). Static, data-free meta — CSP-safe.
 - `TestProjectStatusView_BundleBuiltAndFresh` (`status_app_bundle_test.go`) reads
-  the embedded bundle: **fails "not built"** if the meta is absent (fallback
-  embedded), **fails "STALE"** if the meta hash ≠ the hash recomputed from the
+  the embedded bundle: **fails "not built"** if the meta is absent, **fails "STALE"** if the meta hash ≠ the hash recomputed from the
   working-tree source. The source set is embedded into the **test** binary (a
   `_test.go` embed, so it does not bloat the shipped binary) specifically so that
   editing any src file busts the `go test` cache and the guard re-runs — a runtime
@@ -165,11 +164,10 @@ rebuild after editing `src/` — is a hard, immediate `go test` failure:
    keeps the embed directory present; CI/release build the real bundle. The view
    has a real dependency graph (the ext-apps SDK + toolchain, pinned in the
    committed `bun.lock`), so `bun install` is required before the build; CI runs
-   `bun install --frozen-lockfile`. A clean `go build` / `go test` still needs
-   **no** JS toolchain — it compiles and serves the "not built" placeholder until
-   the bundle is built.
+   `bun install --frozen-lockfile`. A clean `go build` works in text mode.
+   Run `make views` before running the Go tests.
 6. **Register + tag in Go.** Add a `<view>App() UIApp` constructor that reads the
-   built HTML from a directory `//go:embed` with a "not built" fallback (mirror
+   built HTML from a directory `//go:embed` and skips missing views (mirror
    `status_app.go`), pass it to `RegisterApps(server, …)` in `server.go`, and tag
    each backing tool with `Meta: uiAppMeta(<viewAppURI>)` in `tools.go`.
 7. **Add the required tests** (all are non-negotiable):
@@ -269,7 +267,7 @@ Note: `go test ./...` hard-fails if the view bundle is missing or stale (the
 `TestProjectStatusView_BundleBuiltAndFresh` guard). Build the view first
 (`make views` / `bun run build` / `go generate ./...`) or every Go test run in
 `internal/app` fails with a "not built" / "STALE" message. `go build` /
-`go install` still compile and serve the placeholder.
+`go install` still compile in text mode.
 
 Focused test iteration while editing the app wiring:
 

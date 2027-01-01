@@ -32,57 +32,12 @@ const projectStatusViewPath = "views/dist/project-status.html"
 // their descriptors with it via uiAppMeta.
 const projectStatusAppURI = "ui://cairnline/project-status"
 
-// projectStatusFallbackHTML is served when the JS bundle has not been built
-// (only dist/.gitkeep is embedded, e.g. after a clean `go install`). It is a
-// self-contained, valid MCP-app document under the EXACT same strict, no-eval
-// CSP as the built view, telling the operator to build it. Keeping it non-empty
-// and CSP-tagged also keeps the embed-wired tests green on a source-only
-// checkout with no JS toolchain.
-const projectStatusFallbackHTML = `<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta
-      http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"
-    />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Project Status</title>
-    <style>
-      body {
-        margin: 0;
-        padding: 24px;
-        font: 14px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-        color: #1b1f24;
-        background: #ffffff;
-      }
-      @media (prefers-color-scheme: dark) {
-        body {
-          color: #e6e9ee;
-          background: #14171c;
-        }
-      }
-      code {
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      }
-    </style>
-  </head>
-  <body>
-    <h1>Project Status</h1>
-    <p>This view has not been built yet.</p>
-    <p>Run <code>bun run build</code> in <code>internal/app/views</code> to build the bundle.</p>
-  </body>
-</html>
-`
-
-// projectStatusHTML returns the embedded Project Status view, or the built-in
-// "not built" fallback when the bundle is absent (source checkout without a JS
-// build). Reading from the embedded FS keeps the runtime pure Go: no JS
-// toolchain is needed for `go build` or `go test`.
+// A source-only Go install has no JS bundle. Do not promise an app that
+// cannot perform the MCP Apps handshake.
 func projectStatusHTML() string {
 	data, err := projectStatusViewFS.ReadFile(projectStatusViewPath)
 	if err != nil || len(bytes.TrimSpace(data)) == 0 {
-		return projectStatusFallbackHTML
+		return ""
 	}
 	return string(data)
 }

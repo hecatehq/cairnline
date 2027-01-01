@@ -34,6 +34,7 @@ export class ProjectStatusApp extends BaseComponent {
   private readonly operationsSection: OperationsBriefSection;
   private readonly activitySection: ActivitySection;
   private hostConnected = false;
+  private unavailable = false;
 
   constructor() {
     super();
@@ -62,6 +63,11 @@ export class ProjectStatusApp extends BaseComponent {
   // handshake calls it for each tool result; preview and tests call it directly.
   ingest(structuredContent: unknown): void {
     if (!isRecord(structuredContent)) return;
+    if (isRecord(structuredContent.error)) {
+      this.showUnavailable();
+      return;
+    }
+    this.unavailable = false;
     this.resetForProject(structuredContent);
     this.classify(structuredContent);
     this.render();
@@ -71,6 +77,7 @@ export class ProjectStatusApp extends BaseComponent {
   // (a new project_id resets in resetForProject), but the preview harness uses it
   // to switch cleanly between unrelated fixtures.
   reset(): void {
+    this.unavailable = false;
     this.state.projectId = undefined;
     this.state.health = undefined;
     this.state.operations = undefined;
@@ -108,9 +115,23 @@ export class ProjectStatusApp extends BaseComponent {
     }
   }
 
+  private showUnavailable(): void {
+    this.reset();
+    this.unavailable = true;
+    this.render();
+  }
+
   private render(): void {
     const kids: Node[] = [];
-    if (!this.state.health && !this.state.operations && !this.state.activity) {
+    if (this.unavailable) {
+      kids.push(
+        this.el(
+          "p",
+          "empty",
+          "Project status unavailable. Check the tool result in the conversation.",
+        ),
+      );
+    } else if (!this.state.health && !this.state.operations && !this.state.activity) {
       kids.push(this.el("p", "empty", "Waiting for project status data…"));
     } else {
       if (this.state.health) {
@@ -148,12 +169,15 @@ export class ProjectStatusApp extends BaseComponent {
       // Register the result handler before connecting so no early notification is
       // missed, then complete the handshake.
       app.ontoolresult = (result) => {
-        this.ingest(result.structuredContent);
+        if (result.isError) this.showUnavailable();
+        else this.ingest(result.structuredContent);
       };
       app.connect().catch((err: unknown) => {
+        this.showUnavailable();
         console.error("[project-status] app.connect failed", err);
       });
     } catch (err: unknown) {
+      this.showUnavailable();
       console.error("[project-status] app init failed", err);
     }
   }

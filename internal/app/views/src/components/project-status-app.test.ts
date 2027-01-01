@@ -84,6 +84,16 @@ describe("ProjectStatusApp", () => {
     expect(text).toContain("Activity");
   });
 
+  it("hides stale data on tool errors and recovers on refresh", () => {
+    const app = makeApp();
+    app.ingest(demoHealth);
+    app.ingest({ error: { code: "not_found" } });
+    expect(deepText(app)).toContain("Project status unavailable");
+    expect(deepText(app)).not.toContain("Project health");
+    app.ingest(otherHealth);
+    expect(deepText(app)).toContain("Second project is clear");
+  });
+
   it("ignores non-record payloads", () => {
     const app = makeApp();
     app.ingest(demoHealth);

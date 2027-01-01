@@ -511,3 +511,26 @@ A minimal useful integration does not need orchestration. It only needs:
 
 That is enough for an MCP-capable host to pull one queued assignment, do work
 under its own policy, record proof, and hand control back to the operator.
+
+## Scoped connections and closing work
+
+Use `NewScopedMCPServer(service, version, profile, projectID, workerID)`
+for a restricted connection. Bind these arguments in trusted host code.
+`observer` and `reviewer` require a project and an empty worker ID.
+`worker` requires both IDs. Only the operator can access general URI
+templates, change project settings, accept memory, replace attempts or
+recover claims. General URI access stays disabled for restricted profiles.
+Observer and reviewer may read the static UI resource when bundled.
+
+Follow the [worker example](mcp-quickstart.md#run-a-restricted-worker).
+The store checks queue selection and claim acquisition against the observed
+revision. Worker evidence is always `agent_reported` and requires the active
+running generation. The host remains responsible for authenticating workers,
+authorizing project membership and limiting process access to the database.
+
+Custom stores must implement atomic `CloseWorkItem` and `ReplaceAssignment`
+and the revision and claim checks in the updated store interface. SQLite
+adds replacement columns and a unique project/source index to older stores.
+Snapshot imports check replacement references and reject cycles. A host should
+reconcile owned executions before attempting closeout. A preview or a local
+execution overlay cannot override an active portable assignment.

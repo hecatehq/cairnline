@@ -19,8 +19,7 @@ compiling on a clean checkout without a JS toolchain:
   an `embed.FS` (a single-file embed of an absent file is a hard compile error;
   the directory + `.gitkeep` placeholder avoids that).
 - At use, it reads `views/dist/project-status.html` from the FS. When the bundle
-  is absent (only `.gitkeep` present), it falls back to a small committed
-  "Project Status view not built" page carrying the **exact same strict CSP**.
+  is absent, the server omits the UI extension, tool tags and resource.
 
 ### Structural freshness guard (the teeth)
 
@@ -33,7 +32,7 @@ convention, not only a CI diff-check:
   scheme: outer sha256 of, per file, `relpath + "\n" + hex(sha256(bytes)) + "\n"`.
 - `TestProjectStatusView_BundleBuiltAndFresh` (`internal/app/status_app_bundle_test.go`)
   reads the embedded bundle and:
-  - **Fails "not built"** if the meta is absent (the fallback page is embedded).
+  - **Fails "not built"** if the meta is absent.
   - **Fails "STALE"** if the meta hash ≠ the hash recomputed from the working-tree
     source (same set + scheme). The source set is embedded into the **test**
     binary (a `_test.go` embed, excluded from the shipped binary), so editing any
@@ -42,8 +41,7 @@ convention, not only a CI diff-check:
 
 Consequences:
 
-- A clean `go install` / `go build` **compiles and runs**, serving the minimal
-  "not built" placeholder until the bundle is built. `go test` does **not** pass
+- A clean `go install` / `go build` **compiles and runs** in text and structured mode. `go test` does **not** pass
   until the bundle is built and fresh.
 - CI (`.github/workflows/ci.yml`) and release (`release.yml`) run
   `bun install --frozen-lockfile && bun run build` in `internal/app/views`

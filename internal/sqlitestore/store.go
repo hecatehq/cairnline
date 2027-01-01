@@ -293,6 +293,14 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.ensureAssignmentRoleSoftReference(ctx); err != nil {
 		return fmt.Errorf("migrate sqlite: %w", err)
 	}
+	for _, column := range []string{"replaces_assignment_id", "replacement_reason"} {
+		if err := s.ensureColumn(ctx, "assignments", column, "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS assignments_one_successor ON assignments(project_id,replaces_assignment_id) WHERE replaces_assignment_id <> ''`); err != nil {
+		return err
+	}
 	if err := s.ensureColumn(ctx, "project_skills", "suggested_tools_json", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
 		return fmt.Errorf("migrate sqlite: %w", err)
 	}
@@ -685,11 +693,15 @@ func (s *Store) CreateWorkItem(ctx context.Context, item core.WorkItem) (core.Wo
 }
 
 func (s *Store) UpdateWorkItem(ctx context.Context, item core.WorkItem) (core.WorkItem, error) {
+	return updateWorkItem(ctx, s.db, item)
+}
+
+func updateWorkItem(ctx context.Context, db execContext, item core.WorkItem) (core.WorkItem, error) {
 	reviewers, err := encodeJSON(item.ReviewerRoleIDs)
 	if err != nil {
 		return core.WorkItem{}, err
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE work_items SET title = ?, brief = ?, status = ?, priority = ?, owner_role_id = ?, reviewer_role_ids_json = ?, root_id = ?, created_at = ?, updated_at = ? WHERE project_id = ? AND id = ?`,
+	result, err := db.ExecContext(ctx, `UPDATE work_items SET title = ?, brief = ?, status = ?, priority = ?, owner_role_id = ?, reviewer_role_ids_json = ?, root_id = ?, created_at = ?, updated_at = ? WHERE project_id = ? AND id = ?`,
 		item.Title, item.Brief, item.Status, item.Priority, item.OwnerRoleID, reviewers, item.RootID, encodeTime(item.CreatedAt), encodeTime(item.UpdatedAt), item.ProjectID, item.ID)
 	if err != nil {
 		return core.WorkItem{}, err
@@ -835,6 +847,24 @@ func (s *Store) CreateAssignment(ctx context.Context, assignment core.Assignment
 	if err := s.requireRole(ctx, assignment.ProjectID, assignment.RoleID); err != nil {
 		return core.Assignment{}, err
 	}
+	tx, err := s.beginImmediateTransition(ctx)
+	if err != nil {
+		return core.Assignment{}, err
+	}
+	defer tx.Rollback()
+	if assignment.Status == core.AssignmentQueued {
+		if err := tx.requireOpenWork(ctx, assignment.ProjectID, assignment.WorkItemID); err != nil {
+			return core.Assignment{}, err
+		}
+	}
+	saved, err := createAssignment(ctx, tx.conn, assignment)
+	if err != nil {
+		return core.Assignment{}, err
+	}
+	return saved, tx.Commit()
+}
+
+func createAssignment(ctx context.Context, db execContext, assignment core.Assignment) (core.Assignment, error) {
 	desiredAgent, err := encodeJSON(assignment.DesiredAgent)
 	if err != nil {
 		return core.Assignment{}, err
@@ -844,15 +874,15 @@ func (s *Store) CreateAssignment(ctx context.Context, assignment core.Assignment
 		return core.Assignment{}, err
 	}
 	claimID, claimedAt, claimExpiresAt := encodeAssignmentClaim(assignment.Claim)
-	_, err = s.db.ExecContext(ctx, `INSERT INTO assignments (project_id, id, work_item_id, role_id, root_id, execution_mode, status, desired_agent_json, claimed_by, claim_id, claimed_at, claim_expires_at, execution_ref, context_snapshot_id, created_at, updated_at, started_at, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		assignment.ProjectID, assignment.ID, assignment.WorkItemID, assignment.RoleID, assignment.RootID, assignment.ExecutionMode, assignment.Status, desiredAgent, assignment.ClaimedBy, claimID, claimedAt, claimExpiresAt, executionRef, assignment.ContextSnapshotID, encodeTime(assignment.CreatedAt), encodeTime(assignment.UpdatedAt), encodeOptionalTime(assignment.StartedAt), encodeOptionalTime(assignment.CompletedAt))
+	_, err = db.ExecContext(ctx, `INSERT INTO assignments (project_id, id, work_item_id, role_id, root_id, execution_mode, status, desired_agent_json, claimed_by, claim_id, claimed_at, claim_expires_at, execution_ref, context_snapshot_id, created_at, updated_at, started_at, completed_at, replaces_assignment_id, replacement_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		assignment.ProjectID, assignment.ID, assignment.WorkItemID, assignment.RoleID, assignment.RootID, assignment.ExecutionMode, assignment.Status, desiredAgent, assignment.ClaimedBy, claimID, claimedAt, claimExpiresAt, executionRef, assignment.ContextSnapshotID, encodeTime(assignment.CreatedAt), encodeTime(assignment.UpdatedAt), encodeOptionalTime(assignment.StartedAt), encodeOptionalTime(assignment.CompletedAt), assignment.ReplacesAssignmentID, assignment.ReplacementReason)
 	if err != nil {
 		return core.Assignment{}, mapSQLiteWriteError(err)
 	}
 	return assignment, nil
 }
 
-// RestoreAssignmentSnapshot atomically replaces an assignment during offline
+// RestoreAssignmentSnapshot inserts or replaces an assignment during offline
 // snapshot import. Live callers must use the narrow transition methods below.
 func (s *Store) RestoreAssignmentSnapshot(ctx context.Context, assignment core.Assignment) (core.Assignment, error) {
 	if err := core.ValidateAssignmentClaimState(assignment); err != nil {
@@ -874,11 +904,14 @@ func (s *Store) RestoreAssignmentSnapshot(ctx context.Context, assignment core.A
 	}
 	claimID, claimedAt, claimExpiresAt := encodeAssignmentClaim(assignment.Claim)
 	row := s.db.QueryRowContext(ctx, `UPDATE assignments
-		SET work_item_id = ?, role_id = ?, root_id = ?, execution_mode = ?, status = ?, desired_agent_json = ?, claimed_by = ?, claim_id = ?, claimed_at = ?, claim_expires_at = ?, execution_ref = ?, context_snapshot_id = ?, created_at = ?, updated_at = ?, started_at = ?, completed_at = ?
+		SET work_item_id = ?, role_id = ?, root_id = ?, execution_mode = ?, status = ?, desired_agent_json = ?, claimed_by = ?, claim_id = ?, claimed_at = ?, claim_expires_at = ?, execution_ref = ?, context_snapshot_id = ?, created_at = ?, updated_at = ?, started_at = ?, completed_at = ?, replaces_assignment_id = ?, replacement_reason = ?
 		WHERE project_id = ? AND id = ?
 		RETURNING `+assignmentColumnsSQL,
-		assignment.WorkItemID, assignment.RoleID, assignment.RootID, assignment.ExecutionMode, assignment.Status, desiredAgent, assignment.ClaimedBy, claimID, claimedAt, claimExpiresAt, executionRef, assignment.ContextSnapshotID, encodeTime(assignment.CreatedAt), encodeTime(assignment.UpdatedAt), encodeOptionalTime(assignment.StartedAt), encodeOptionalTime(assignment.CompletedAt), assignment.ProjectID, assignment.ID)
+		assignment.WorkItemID, assignment.RoleID, assignment.RootID, assignment.ExecutionMode, assignment.Status, desiredAgent, assignment.ClaimedBy, claimID, claimedAt, claimExpiresAt, executionRef, assignment.ContextSnapshotID, encodeTime(assignment.CreatedAt), encodeTime(assignment.UpdatedAt), encodeOptionalTime(assignment.StartedAt), encodeOptionalTime(assignment.CompletedAt), assignment.ReplacesAssignmentID, assignment.ReplacementReason, assignment.ProjectID, assignment.ID)
 	item, err := scanAssignment(row)
+	if errors.Is(err, core.ErrNotFound) {
+		return createAssignment(ctx, s.db, assignment)
+	}
 	if err != nil {
 		return core.Assignment{}, mapSQLiteWriteError(err)
 	}
@@ -903,6 +936,14 @@ func (s *Store) UpdateQueuedAssignment(ctx context.Context, projectID, id string
 	tx, current, err := s.beginAssignmentTransition(ctx, projectID, id)
 	if err != nil {
 		return core.Assignment{}, err
+	}
+	if err := tx.requireOpenWork(ctx, projectID, update.Replacement.WorkItemID); err != nil {
+		_ = tx.Rollback()
+		return core.Assignment{}, err
+	}
+	if current.ReplacesAssignmentID != "" && current.WorkItemID != update.Replacement.WorkItemID {
+		_ = tx.Rollback()
+		return core.Assignment{}, core.ErrConflict
 	}
 	stamp := assignmentTransitionTime(current, now)
 	row := tx.QueryRowContext(ctx, `UPDATE assignments
@@ -931,13 +972,24 @@ func assignmentClaimAllowsMutation(item core.Assignment, claimID string, now tim
 	return !item.Claim.ExpiresAt.IsZero() && item.Claim.ExpiresAt.After(now)
 }
 
-func (s *Store) ClaimAssignmentWithLease(ctx context.Context, projectID, id, claimedBy string, lease core.AssignmentClaimLease, leaseTTL time.Duration, now func() time.Time) (core.Assignment, error) {
+func (s *Store) ClaimAssignmentWithLease(ctx context.Context, projectID, id, claimedBy string, lease core.AssignmentClaimLease, leaseTTL time.Duration, now func() time.Time, pullRevision ...time.Time) (core.Assignment, error) {
 	if lease.ID == "" || leaseTTL <= 0 {
 		return core.Assignment{}, core.ErrInvalid
 	}
 	tx, current, err := s.beginAssignmentTransition(ctx, projectID, id)
 	if err != nil {
 		return core.Assignment{}, err
+	}
+	if len(pullRevision) > 0 {
+		var status string
+		err := tx.QueryRowContext(ctx, `SELECT status FROM work_items WHERE project_id=? AND id=?`, projectID, current.WorkItemID).Scan(&status)
+		if err != nil || current.ExecutionMode != core.ExecutionMCPPull || !current.UpdatedAt.Equal(pullRevision[0]) || status == core.WorkStatusDone || status == "cancelled" {
+			_ = tx.Rollback()
+			if err != nil {
+				return core.Assignment{}, mapSQLiteReadError(err)
+			}
+			return core.Assignment{}, core.ErrConflict
+		}
 	}
 	if current.Status != core.AssignmentQueued {
 		_ = tx.Rollback()
@@ -1541,6 +1593,14 @@ func (s *Store) DeleteAssignment(ctx context.Context, projectID, id string) erro
 	if err != nil {
 		return err
 	}
+	var linked bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM assignments WHERE project_id=? AND (replaces_assignment_id=? OR (id=? AND (replaces_assignment_id<>'' OR (claim_id<>'' AND status NOT IN ('completed','failed','cancelled'))))))`, projectID, id, id).Scan(&linked); err != nil || linked {
+		_ = tx.Rollback()
+		if err != nil {
+			return err
+		}
+		return core.ErrConflict
+	}
 	rollback := func() {
 		_ = tx.Rollback()
 	}
@@ -1626,22 +1686,10 @@ func (s *Store) ListEvidence(ctx context.Context, projectID, workItemID string) 
 	if err := s.requireWorkItem(ctx, projectID, workItemID); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT project_id, id, work_item_id, assignment_id, title, body, locator, source_kind, external_id, provider, trust_label, created_at, updated_at FROM evidence WHERE project_id = ? AND work_item_id = ? ORDER BY updated_at DESC`, projectID, workItemID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []core.Evidence
-	for rows.Next() {
-		item, err := scanEvidence(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
+	return listRows(ctx, s.db, evidenceForWorkSQL, scanEvidence, projectID, workItemID)
 }
+
+const evidenceForWorkSQL = `SELECT project_id, id, work_item_id, assignment_id, title, body, locator, source_kind, external_id, provider, trust_label, created_at, updated_at FROM evidence WHERE project_id = ? AND work_item_id = ? ORDER BY updated_at DESC`
 
 func (s *Store) GetEvidence(ctx context.Context, projectID, workItemID, id string) (core.Evidence, error) {
 	if err := s.requireWorkItem(ctx, projectID, workItemID); err != nil {
@@ -1651,7 +1699,7 @@ func (s *Store) GetEvidence(ctx context.Context, projectID, workItemID, id strin
 	return scanEvidence(row)
 }
 
-func (s *Store) CreateEvidence(ctx context.Context, evidence core.Evidence) (core.Evidence, error) {
+func (s *Store) CreateEvidence(ctx context.Context, evidence core.Evidence, fence ...string) (core.Evidence, error) {
 	if err := s.requireWorkItem(ctx, evidence.ProjectID, evidence.WorkItemID); err != nil {
 		return core.Evidence{}, err
 	}
@@ -1664,10 +1712,28 @@ func (s *Store) CreateEvidence(ctx context.Context, evidence core.Evidence) (cor
 			return core.Evidence{}, core.ErrNotFound
 		}
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO evidence (project_id, id, work_item_id, assignment_id, title, body, locator, source_kind, external_id, provider, trust_label, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	var db execContext = s.db
+	var tx *assignmentTransition
+	if len(fence) > 0 {
+		var current core.Assignment
+		var err error
+		tx, current, err = s.beginAssignmentTransition(ctx, evidence.ProjectID, evidence.AssignmentID)
+		if err != nil {
+			return core.Evidence{}, err
+		}
+		defer tx.Rollback()
+		if !core.CanReportEvidence(current, fence[0]) || current.WorkItemID != evidence.WorkItemID {
+			return core.Evidence{}, core.ErrConflict
+		}
+		db = tx.conn
+	}
+	_, err := db.ExecContext(ctx, `INSERT INTO evidence (project_id, id, work_item_id, assignment_id, title, body, locator, source_kind, external_id, provider, trust_label, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		evidence.ProjectID, evidence.ID, evidence.WorkItemID, evidence.AssignmentID, evidence.Title, evidence.Body, evidence.Locator, evidence.SourceKind, evidence.ExternalID, evidence.Provider, evidence.TrustLabel, encodeTime(evidence.CreatedAt), encodeTime(evidence.UpdatedAt))
 	if err != nil {
 		return core.Evidence{}, mapSQLiteWriteError(err)
+	}
+	if tx != nil {
+		return evidence, tx.Commit()
 	}
 	return evidence, nil
 }
@@ -1676,22 +1742,10 @@ func (s *Store) ListReviews(ctx context.Context, projectID, workItemID string) (
 	if err := s.requireWorkItem(ctx, projectID, workItemID); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT project_id, id, work_item_id, assignment_id, reviewer_role_id, title, body, verdict, risk, status, created_at, updated_at FROM reviews WHERE project_id = ? AND work_item_id = ? ORDER BY updated_at DESC`, projectID, workItemID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []core.Review
-	for rows.Next() {
-		item, err := scanReview(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
+	return listRows(ctx, s.db, reviewForWorkSQL, scanReview, projectID, workItemID)
 }
+
+const reviewForWorkSQL = `SELECT project_id, id, work_item_id, assignment_id, reviewer_role_id, title, body, verdict, risk, status, created_at, updated_at FROM reviews WHERE project_id = ? AND work_item_id = ? ORDER BY updated_at DESC`
 
 func (s *Store) GetReview(ctx context.Context, projectID, workItemID, id string) (core.Review, error) {
 	if err := s.requireWorkItem(ctx, projectID, workItemID); err != nil {
@@ -1731,22 +1785,10 @@ func (s *Store) ListHandoffs(ctx context.Context, projectID, workItemID string) 
 	if err := s.requireWorkItem(ctx, projectID, workItemID); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, handoffSelectSQL+` WHERE project_id = ? AND work_item_id = ? ORDER BY updated_at DESC`, projectID, workItemID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []core.Handoff
-	for rows.Next() {
-		item, err := scanHandoff(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
+	return listRows(ctx, s.db, handoffForWorkSQL, scanHandoff, projectID, workItemID)
 }
+
+const handoffForWorkSQL = handoffSelectSQL + ` WHERE project_id = ? AND work_item_id = ? ORDER BY updated_at DESC`
 
 func (s *Store) GetHandoff(ctx context.Context, projectID, workItemID, id string) (core.Handoff, error) {
 	if err := s.requireWorkItem(ctx, projectID, workItemID); err != nil {
@@ -2054,6 +2096,9 @@ func (s *Store) AcceptHandoffWithFollowUp(ctx context.Context, command core.Acce
 		workItem, err := scanWorkItem(transition.conn.QueryRowContext(ctx, `SELECT project_id, id, title, brief, status, priority, owner_role_id, reviewer_role_ids_json, root_id, created_at, updated_at FROM work_items WHERE project_id = ? AND id = ?`, command.ProjectID, targetWorkItemID))
 		if err != nil {
 			return rollback(err)
+		}
+		if workItem.Status == core.WorkStatusDone || workItem.Status == "cancelled" {
+			return rollback(core.ErrConflict)
 		}
 		if workItem.RootID != "" {
 			project, err := scanProject(transition.conn.QueryRowContext(ctx, `SELECT id, name, description, roots_json, default_root_id, context_sources_json, created_at, updated_at FROM projects WHERE id = ?`, command.ProjectID))
@@ -2403,7 +2448,7 @@ func (s *Store) UpdateAssistantProposal(ctx context.Context, record core.Assista
 	return record, nil
 }
 
-const assignmentColumnsSQL = `project_id, id, work_item_id, role_id, root_id, execution_mode, status, desired_agent_json, claimed_by, claim_id, claimed_at, claim_expires_at, execution_ref, context_snapshot_id, created_at, updated_at, started_at, completed_at`
+const assignmentColumnsSQL = `project_id, id, work_item_id, role_id, root_id, execution_mode, status, desired_agent_json, claimed_by, claim_id, claimed_at, claim_expires_at, execution_ref, context_snapshot_id, created_at, updated_at, started_at, completed_at, replaces_assignment_id, replacement_reason`
 const assignmentSelectSQL = `SELECT ` + assignmentColumnsSQL + ` FROM assignments`
 
 const handoffColumnsSQL = `project_id, id, work_item_id, source_assignment_id, source_run_id, source_chat_session_id, source_message_id, from_role_id, to_role_id, target_assignment_id, target_work_item_id, title, body, recommended_next_action, linked_artifact_ids_json, linked_memory_ids_json, context_refs_json, status, provenance_kind, trust_label, created_at, updated_at, status_changed_at`
@@ -2506,7 +2551,7 @@ func scanRole(row scanner) (core.Role, error) {
 func scanAssignment(row scanner) (core.Assignment, error) {
 	var item core.Assignment
 	var desiredAgentJSON, claimID, claimedAt, claimExpiresAt, executionRef, createdAt, updatedAt, startedAt, completedAt string
-	if err := row.Scan(&item.ProjectID, &item.ID, &item.WorkItemID, &item.RoleID, &item.RootID, &item.ExecutionMode, &item.Status, &desiredAgentJSON, &item.ClaimedBy, &claimID, &claimedAt, &claimExpiresAt, &executionRef, &item.ContextSnapshotID, &createdAt, &updatedAt, &startedAt, &completedAt); err != nil {
+	if err := row.Scan(&item.ProjectID, &item.ID, &item.WorkItemID, &item.RoleID, &item.RootID, &item.ExecutionMode, &item.Status, &desiredAgentJSON, &item.ClaimedBy, &claimID, &claimedAt, &claimExpiresAt, &executionRef, &item.ContextSnapshotID, &createdAt, &updatedAt, &startedAt, &completedAt, &item.ReplacesAssignmentID, &item.ReplacementReason); err != nil {
 		return core.Assignment{}, mapSQLiteReadError(err)
 	}
 	if err := decodeJSON(desiredAgentJSON, &item.DesiredAgent); err != nil {
@@ -2848,4 +2893,15 @@ func mapSQLiteWriteError(err error) error {
 	default:
 		return err
 	}
+}
+
+func (tx *assignmentTransition) requireOpenWork(ctx context.Context, project, id string) error {
+	var status string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM work_items WHERE project_id=? AND id=?`, project, id).Scan(&status); err != nil {
+		return mapSQLiteReadError(err)
+	}
+	if status == core.WorkStatusDone || status == "cancelled" {
+		return core.ErrConflict
+	}
+	return nil
 }

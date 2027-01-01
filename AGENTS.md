@@ -3,13 +3,11 @@
 Portable local-first project coordination server exposed over MCP.
 
 This repo is intentionally independent from Hecate runtime internals. Keep the
-core model agent-neutral and avoid importing Hecate packages. Hecate already
-embeds this server live (pinned via `go.mod`, run in-process, with an opt-in
-sidecar connector mode) and live-mirrors its portable coordination writes into
-Cairnline; an opt-in, off-by-default replacement mode lets Cairnline become
-authoritative while Hecate keeps a runtime overlay. Even so, this repo must stay
-useful for any MCP-capable agent host, and the integration contracts are still
-alpha and not stable.
+core model agent-neutral and avoid importing Hecate packages. Hecate defaults
+to embedded Cairnline for portable coordination. Hecate owns the execution
+runtime, approvals and workspace policy. Workers use a scoped connection to
+the owning host. Keep this repo useful for independent MCP hosts. The
+integration contract is still alpha.
 
 ## Conventions
 

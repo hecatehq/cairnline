@@ -69,7 +69,7 @@ func (s *Service) ProjectOperationsBrief(ctx context.Context, projectID string) 
 		if err != nil {
 			return ProjectOperationsBrief{}, err
 		}
-		for _, assignment := range workAssignments {
+		for _, assignment := range CurrentAssignments(workAssignments) {
 			item, ok := projectAssignmentOperationItem(workItem, assignment, now)
 			if !ok {
 				continue

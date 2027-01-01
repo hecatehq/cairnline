@@ -41,7 +41,7 @@ func (s *Service) ProjectActivity(ctx context.Context, projectID string) (Projec
 		ProjectID: projectID,
 		CreatedAt: now,
 	}
-	for _, assignment := range assignments {
+	for _, assignment := range CurrentAssignments(assignments) {
 		item := projectActivityItem(assignment, workItemsByID[assignment.WorkItemID], rolesByID[assignment.RoleID], now)
 		activity.Counts.Assignments++
 		countProjectActivityStatus(&activity.Counts, item.Status)

@@ -108,6 +108,9 @@ func (s *Service) ImportSnapshot(ctx context.Context, snapshot Snapshot) (Snapsh
 	if snapshot.Version != SnapshotVersion && snapshot.Version != legacySnapshotVersion {
 		return Snapshot{}, errors.Join(ErrInvalid, fmt.Errorf("snapshot version %d is unsupported", snapshot.Version))
 	}
+	if err := validateReplacements(snapshot.Assignments); err != nil {
+		return Snapshot{}, err
+	}
 	for _, item := range snapshot.Assignments {
 		if snapshot.Version == legacySnapshotVersion && item.Claim != nil {
 			return Snapshot{}, errors.Join(ErrInvalid, errors.New("snapshot version 1 cannot contain assignment claim leases"))
@@ -269,13 +272,10 @@ func upsertWorkItem(ctx context.Context, store Store, item WorkItem) error {
 }
 
 func upsertAssignment(ctx context.Context, store Store, item Assignment) error {
-	if _, err := store.CreateAssignment(ctx, item); err != nil {
-		if errors.Is(err, ErrDuplicate) {
-			_, err = store.RestoreAssignmentSnapshot(ctx, item)
-		}
-		return err
-	}
-	return nil
+	// Legacy snapshots can contain closed work with queued assignments.
+	// Restoring that history must not invoke live queue admission.
+	_, err := store.RestoreAssignmentSnapshot(ctx, item)
+	return err
 }
 
 func createIfMissingArtifact(ctx context.Context, store Store, item Artifact) error {

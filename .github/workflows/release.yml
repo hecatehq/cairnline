@@ -27,8 +27,7 @@ jobs:
           bun-version-file: internal/app/views/.bun-version
 
       # The Project Status view bundle is gitignored and built from source. Build
-      # it before any Go step so the released binaries embed the real view (not
-      # the "not built" fallback). Order matters: JS build before Go.
+      # it before any Go step so the released binaries embed the real view. Order matters: JS build before Go.
       - name: Build embedded views bundle
         working-directory: internal/app/views
         run: |
@@ -55,4 +54,4 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then
             prerelease_flag=(--prerelease)
           fi
-          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes "${prerelease_flag[@]}"
+          gh release create "$GITHUB_REF_NAME" dist/cairnline_"${GITHUB_REF_NAME}"_*.tar.gz dist/checksums.txt --title "$GITHUB_REF_NAME" --generate-notes "${prerelease_flag[@]}"

@@ -17,10 +17,11 @@ From a checkout:
 go run ./cmd/cairnline -db /tmp/cairnline-quickstart.db
 ```
 
-Or install the command and run it from anywhere:
+For the interactive Project Status view, build the bundle before installing from this checkout.
 
 ```sh
-go install github.com/hecatehq/cairnline/cmd/cairnline@latest
+make views
+go install ./cmd/cairnline
 cairnline -version
 cairnline -db "$HOME/.local/share/cairnline/cairnline.db"
 ```
@@ -58,8 +59,11 @@ The response includes `structuredContent` with supported `execution_modes`,
 tools, skill metadata paths, the recommended MCP-pull flow, and the runtime
 responsibilities that remain owned by the consuming agent host.
 
-Generated IDs are returned in tool response text. Copy the `proj_...`,
-`role_...`, `work_...`, and `asgn_...` IDs into later calls.
+Read generated IDs from `result.structuredContent.id`. Human-readable text is
+also available. Lists, skill discovery and `assignments.next` return
+`{"items":[]}` when empty. Use `limit` (default 100, maximum 200) and pass
+`next_cursor` back as `cursor` with the same filters until it is absent.
+Pages are offsets into a live list. Use `claim_next` for competing workers.
 
 ### 1. Create A Rootless Project
 
@@ -300,9 +304,19 @@ remains durable coordination state for an operator or another agent to inspect.
 {"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"work_items.closeout_readiness","arguments":{"project_id":"PROJECT_ID","work_item_id":"WORK_ITEM_ID"}}}
 ```
 
-Closeout readiness is advisory. Cairnline tells the operator whether assignments,
-evidence, reviews, and handoffs look clear; the client decides what UI or
-approval step to show.
+The operator can preview closeout, then call `work_items.update` with
+`status: "done"`. The write checks assignments, evidence, reviews and
+handoffs again under one store lock or SQLite write transaction. Refresh on
+`conflict`. A failed or cancelled assignment blocks closeout until explicitly
+replaced. The following operator request creates a queued successor.
+
+```json
+{"jsonrpc":"2.0","id":"retry","method":"tools/call","params":{"name":"assignments.replace","arguments":{"project_id":"PROJECT_ID","assignment_id":"ASSIGNMENT_ID","expected_updated_at":"ASSIGNMENT_UPDATED_AT","reason":"Repeat the check after fixing the input"}}}
+```
+
+Repeat with the same source revision and reason to retrieve the same
+successor. Another reason or a stale revision conflicts. Both attempts
+remain in history. Attach fresh evidence to the successor by assignment ID.
 
 ### 12. Discover MCP Resources
 
@@ -377,3 +391,23 @@ Cairnline records intent and provenance. The consuming host still owns:
 - workspace checkout, branch, and worktree creation;
 - conversion from desired-agent and skill hints into host-specific agent
   settings.
+
+## Run a restricted worker
+
+Start `cairnline -db /tmp/cairnline-quickstart.db -profile worker -project PROJECT_ID -worker worker_1`.
+Use the same database as the operator. Omit `project_id` and `claimed_by`
+from every worker call. The host fixes both at startup.
+
+| Tool | Arguments |
+| --- | --- |
+| `assignments.claim_next` | `{}` or compatible agent and skill filters |
+| `assignments.context` | `assignment_id` and `claim_id` |
+| `assignments.update_status` | The same IDs and `status: "running"` |
+| `evidence.record` | The same IDs, `work_item_id`, `title` and `body` |
+| `assignments.complete` | The same IDs and `status: "completed"` |
+
+The first result contains zero or one record in `structuredContent.items`.
+Save its `id` and `claim.id`. While reserved, renew or release with those
+IDs. After start, the fence stays active. Report evidence while running.
+For review, send `awaiting_review` before final completion. Only an operator
+can recover a pre-start lease after checking that no host execution started.

@@ -11,7 +11,26 @@ import (
 	"github.com/hecatehq/cairnline/internal/mcp"
 )
 
-func RegisterTools(server *mcp.Server, service *core.Service, version string) {
+// MCP requires an object at the root, including when a store returned a nil slice.
+func listContent[T any](items []T) map[string][]T {
+	if items == nil {
+		items = []T{}
+	}
+	return map[string][]T{"items": items}
+}
+
+type toolRegistrar interface {
+	RegisterTool(mcp.Tool, mcp.ToolHandler)
+}
+
+func RegisterTools(server toolRegistrar, service *core.Service, version string) {
+	registerAssignmentCommands(server, service)
+	listOutputSchema := json.RawMessage(`{"type":"object","required":["items"],"properties":{"next_cursor":{"type":"string"},"items":{"type":"array","items":{"type":"object"}}}}`)
+	recordOutputSchema := json.RawMessage(`{"type":"object","required":["id"],"properties":{"id":{"type":"string","minLength":1}}}`)
+	var statusMeta map[string]any
+	if projectStatusHTML() != "" {
+		statusMeta = uiAppMeta(projectStatusAppURI)
+	}
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: mcp.BoolPtr(true)}
 
 	server.RegisterTool(mcp.Tool{
@@ -23,11 +42,12 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, coordinationCapabilities(service, version))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "projects.list",
-		Title:       "List projects",
-		Description: "List durable project coordination spaces.",
-		InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
-		Annotations: readOnly,
+		Name:         "projects.list",
+		OutputSchema: listOutputSchema,
+		Title:        "List projects",
+		Description:  "List durable project coordination spaces.",
+		InputSchema:  pagedSchema(json.RawMessage(`{"type":"object","properties":{}}`)),
+		Annotations:  readOnly,
 	}, listProjects(service))
 
 	server.RegisterTool(mcp.Tool{
@@ -43,9 +63,10 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, getProject(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "projects.create",
-		Title:       "Create project",
-		Description: "Create a rootless or workspace-backed project coordination space.",
+		Name:         "projects.create",
+		OutputSchema: recordOutputSchema,
+		Title:        "Create project",
+		Description:  "Create a rootless or workspace-backed project coordination space.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -125,21 +146,23 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, deleteProject(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "roots.list",
-		Title:       "List project roots",
-		Description: "List project root metadata. Cairnline does not create, delete, or inspect local directories through this tool.",
-		InputSchema: json.RawMessage(`{
+		Name:         "roots.list",
+		OutputSchema: listOutputSchema,
+		Title:        "List project roots",
+		Description:  "List project root metadata. Cairnline does not create, delete, or inspect local directories through this tool.",
+		InputSchema: pagedSchema(json.RawMessage(`{
 			"type":"object",
 			"properties":{"project_id":{"type":"string","minLength":1}},
 			"required":["project_id"]
-		}`),
+		}`)),
 		Annotations: readOnly,
 	}, listRoots(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "roots.create",
-		Title:       "Create project root",
-		Description: "Attach project root metadata without creating folders, worktrees, or Git state.",
+		Name:         "roots.create",
+		OutputSchema: recordOutputSchema,
+		Title:        "Create project root",
+		Description:  "Attach project root metadata without creating folders, worktrees, or Git state.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -189,21 +212,23 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, deleteRoot(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "context_sources.list",
-		Title:       "List context sources",
-		Description: "List metadata-only project context sources such as guidance files, notes, URLs, or operator-provided references.",
-		InputSchema: json.RawMessage(`{
+		Name:         "context_sources.list",
+		OutputSchema: listOutputSchema,
+		Title:        "List context sources",
+		Description:  "List metadata-only project context sources such as guidance files, notes, URLs, or operator-provided references.",
+		InputSchema: pagedSchema(json.RawMessage(`{
 			"type":"object",
 			"properties":{"project_id":{"type":"string","minLength":1}},
 			"required":["project_id"]
-		}`),
+		}`)),
 		Annotations: readOnly,
 	}, listContextSources(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "context_sources.create",
-		Title:       "Create context source",
-		Description: "Create a metadata-only project context source. Cairnline stores the locator but does not fetch or inject source content.",
+		Name:         "context_sources.create",
+		OutputSchema: recordOutputSchema,
+		Title:        "Create context source",
+		Description:  "Create a metadata-only project context source. Cairnline stores the locator but does not fetch or inject source content.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -270,7 +295,7 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 			"required":["project_id"]
 		}`),
 		Annotations: readOnly,
-		Meta:        uiAppMeta(projectStatusAppURI),
+		Meta:        statusMeta,
 	}, projectOperationsBrief(service))
 
 	server.RegisterTool(mcp.Tool{
@@ -295,7 +320,7 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 			"required":["project_id"]
 		}`),
 		Annotations: readOnly,
-		Meta:        uiAppMeta(projectStatusAppURI),
+		Meta:        statusMeta,
 	}, projectHealth(service))
 
 	server.RegisterTool(mcp.Tool{
@@ -308,7 +333,7 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 			"required":["project_id"]
 		}`),
 		Annotations: readOnly,
-		Meta:        uiAppMeta(projectStatusAppURI),
+		Meta:        statusMeta,
 	}, projectActivity(service))
 
 	server.RegisterTool(mcp.Tool{
@@ -331,13 +356,14 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, assistantPropose(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "assistant.proposals.list",
-		Title:       "List assistant proposals",
-		Description: "List durable assistant proposal records, optionally scoped to a project.",
-		InputSchema: json.RawMessage(`{
+		Name:         "assistant.proposals.list",
+		OutputSchema: listOutputSchema,
+		Title:        "List assistant proposals",
+		Description:  "List durable assistant proposal records, optionally scoped to a project.",
+		InputSchema: pagedSchema(json.RawMessage(`{
 			"type":"object",
 			"properties":{"project_id":{"type":"string"}}
-		}`),
+		}`)),
 		Annotations: readOnly,
 	}, listAssistantProposals(service))
 
@@ -368,32 +394,35 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, assistantApply(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "skills.list",
-		Title:       "List project skills",
-		Description: "List project-scoped skill metadata records.",
-		InputSchema: json.RawMessage(`{
+		Name:         "skills.list",
+		OutputSchema: listOutputSchema,
+		Title:        "List project skills",
+		Description:  "List project-scoped skill metadata records.",
+		InputSchema: pagedSchema(json.RawMessage(`{
 			"type":"object",
 			"properties":{"project_id":{"type":"string","minLength":1}},
 			"required":["project_id"]
-		}`),
+		}`)),
 		Annotations: readOnly,
 	}, listProjectSkills(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "skills.discover",
-		Title:       "Discover project skills",
-		Description: "Discover skill metadata from active project roots without reading or injecting skill bodies.",
-		InputSchema: json.RawMessage(`{
+		Name:         "skills.discover",
+		OutputSchema: listOutputSchema,
+		Title:        "Discover project skills",
+		Description:  "Discover skill metadata from active project roots without reading or injecting skill bodies.",
+		InputSchema: pagedSchema(json.RawMessage(`{
 			"type":"object",
 			"properties":{"project_id":{"type":"string","minLength":1}},
 			"required":["project_id"]
-		}`),
+		}`)),
 	}, discoverProjectSkills(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "skills.create",
-		Title:       "Create project skill metadata",
-		Description: "Create a project-scoped skill metadata record. Metadata does not grant tools, writes, network, or approvals.",
+		Name:         "skills.create",
+		OutputSchema: recordOutputSchema,
+		Title:        "Create project skill metadata",
+		Description:  "Create a project-scoped skill metadata record. Metadata does not grant tools, writes, network, or approvals.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -457,14 +486,15 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, updateProjectSkill(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "work_items.list",
-		Title:       "List work items",
-		Description: "List work items for a project.",
-		InputSchema: json.RawMessage(`{
+		Name:         "work_items.list",
+		OutputSchema: listOutputSchema,
+		Title:        "List work items",
+		Description:  "List work items for a project.",
+		InputSchema: pagedSchema(json.RawMessage(`{
 			"type":"object",
 			"properties":{"project_id":{"type":"string","minLength":1}},
 			"required":["project_id"]
-		}`),
+		}`)),
 		Annotations: readOnly,
 	}, listWorkItems(service))
 
@@ -484,9 +514,10 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, getWorkItem(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "work_items.create",
-		Title:       "Create work item",
-		Description: "Create a reviewable work item under a project.",
+		Name:         "work_items.create",
+		OutputSchema: recordOutputSchema,
+		Title:        "Create work item",
+		Description:  "Create a reviewable work item under a project.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -539,9 +570,10 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, deleteWorkItem(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "work_items.closeout_readiness",
-		Title:       "Work item closeout readiness",
-		Description: "Return the read-only closeout readiness summary for a work item.",
+		Name:         "work_items.closeout_readiness",
+		OutputSchema: json.RawMessage(`{"type":"object","required":["project_id","work_item_id","status","ready"],"properties":{"project_id":{"type":"string"},"work_item_id":{"type":"string"},"status":{"type":"string"},"ready":{"type":"boolean"},"blockers":{"type":"array","items":{"type":"string"}}}}`),
+		Title:        "Work item closeout readiness",
+		Description:  "Return the read-only closeout readiness summary for a work item.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -554,21 +586,23 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, workItemCloseoutReadiness(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "roles.list",
-		Title:       "List roles",
-		Description: "List project roles.",
-		InputSchema: json.RawMessage(`{
+		Name:         "roles.list",
+		OutputSchema: listOutputSchema,
+		Title:        "List roles",
+		Description:  "List project roles.",
+		InputSchema: pagedSchema(json.RawMessage(`{
 			"type":"object",
 			"properties":{"project_id":{"type":"string","minLength":1}},
 			"required":["project_id"]
-		}`),
+		}`)),
 		Annotations: readOnly,
 	}, listRoles(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "roles.create",
-		Title:       "Create role",
-		Description: "Create a project-native responsibility such as implementer, reviewer, or researcher.",
+		Name:         "roles.create",
+		OutputSchema: recordOutputSchema,
+		Title:        "Create role",
+		Description:  "Create a project-native responsibility such as implementer, reviewer, or researcher.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -617,14 +651,15 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, deleteRole(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "assignments.list",
-		Title:       "List assignments",
-		Description: "List coordination assignments for a project.",
-		InputSchema: json.RawMessage(`{
+		Name:         "assignments.list",
+		OutputSchema: listOutputSchema,
+		Title:        "List assignments",
+		Description:  "List coordination assignments for a project.",
+		InputSchema: pagedSchema(json.RawMessage(`{
 			"type":"object",
 			"properties":{"project_id":{"type":"string","minLength":1}},
 			"required":["project_id"]
-		}`),
+		}`)),
 		Annotations: readOnly,
 	}, listAssignments(service))
 
@@ -644,10 +679,11 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, getAssignment(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "assignments.next",
-		Title:       "Next compatible assignments",
-		Description: "List queued assignments compatible with an MCP-pull agent before claiming.",
-		InputSchema: json.RawMessage(`{
+		Name:         "assignments.next",
+		OutputSchema: listOutputSchema,
+		Title:        "Next compatible assignments",
+		Description:  "List queued assignments compatible with an MCP-pull agent before claiming.",
+		InputSchema: pagedSchema(json.RawMessage(`{
 			"type":"object",
 			"properties":{
 				"project_id":{"type":"string","minLength":1},
@@ -658,14 +694,15 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 				"limit":{"type":"integer","minimum":1}
 			},
 			"required":["project_id"]
-		}`),
+		}`)),
 		Annotations: readOnly,
 	}, nextAssignments(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "assignments.create",
-		Title:       "Create assignment",
-		Description: "Create a queued assignment for a work item and role.",
+		Name:         "assignments.create",
+		OutputSchema: recordOutputSchema,
+		Title:        "Create assignment",
+		Description:  "Create a queued assignment for a work item and role.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -731,9 +768,10 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, updateAssignment(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "assignments.claim",
-		Title:       "Claim assignment",
-		Description: "Atomically claim a queued assignment with a server-expiring pre-start lease and fencing id.",
+		Name:         "assignments.claim",
+		OutputSchema: recordOutputSchema,
+		Title:        "Claim assignment",
+		Description:  "Atomically claim a queued assignment with a server-expiring pre-start lease and fencing id.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -746,9 +784,10 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, claimAssignment(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "assignments.renew_claim",
-		Title:       "Renew assignment claim",
-		Description: "Extend an unexpired pre-start assignment claim. Renewal does not change assignment activity ordering.",
+		Name:         "assignments.renew_claim",
+		OutputSchema: recordOutputSchema,
+		Title:        "Renew assignment claim",
+		Description:  "Extend an unexpired pre-start assignment claim. Renewal does not change assignment activity ordering.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -761,9 +800,10 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, renewAssignmentClaim(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "assignments.recover_claim",
-		Title:       "Recover expired assignment claim",
-		Description: "Explicitly requeue an expired pre-start claim and fence its former worker. Running work is never recovered by this tool.",
+		Name:         "assignments.recover_claim",
+		OutputSchema: recordOutputSchema,
+		Title:        "Recover expired assignment claim",
+		Description:  "Explicitly requeue an expired pre-start claim and fence its former worker. Running work is never recovered by this tool.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -776,9 +816,10 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, recoverAssignmentClaim(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "assignments.prepare",
-		Title:       "Prepare claimed assignment",
-		Description: "Attach host execution or context references while an unexpired fenced claim is current. This does not mark work as started.",
+		Name:         "assignments.prepare",
+		OutputSchema: recordOutputSchema,
+		Title:        "Prepare claimed assignment",
+		Description:  "Attach host execution or context references while an unexpired fenced claim is current. This does not mark work as started.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -807,9 +848,10 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, prepareAssignment(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "assignments.release",
-		Title:       "Release assignment claim",
-		Description: "Release an unexpired fenced claim back to queued state before execution starts.",
+		Name:         "assignments.release",
+		OutputSchema: recordOutputSchema,
+		Title:        "Release assignment claim",
+		Description:  "Release an unexpired fenced claim back to queued state before execution starts.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -822,9 +864,10 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, releaseAssignment(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "assignments.update_status",
-		Title:       "Update assignment progress status",
-		Description: "Mark a fenced assignment running, awaiting approval, or awaiting review.",
+		Name:         "assignments.update_status",
+		OutputSchema: recordOutputSchema,
+		Title:        "Update assignment progress status",
+		Description:  "Mark a fenced assignment running, awaiting approval, or awaiting review.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -849,9 +892,10 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, updateAssignmentStatus(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "assignments.context",
-		Title:       "Assignment context",
-		Description: "Return the project, work item, role, and assignment metadata for a claimed or queued assignment.",
+		Name:         "assignments.context",
+		OutputSchema: recordOutputSchema,
+		Title:        "Assignment context",
+		Description:  "Return the project, work item, role, and assignment metadata for a claimed or queued assignment.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -864,9 +908,10 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, assignmentContext(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "assignments.launch_packet",
-		Title:       "Assignment launch packet",
-		Description: "Return a structured launch packet for manual, MCP-pull, or orchestrator handoff.",
+		Name:         "assignments.launch_packet",
+		OutputSchema: recordOutputSchema,
+		Title:        "Assignment launch packet",
+		Description:  "Return a structured launch packet for manual, MCP-pull, or orchestrator handoff.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -879,9 +924,10 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, assignmentLaunchPacket(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "assignments.complete",
-		Title:       "Complete assignment",
-		Description: "Mark a fenced assignment completed, failed, cancelled, or awaiting review. A current claim id is always required on this worker-facing tool.",
+		Name:         "assignments.complete",
+		OutputSchema: recordOutputSchema,
+		Title:        "Complete assignment",
+		Description:  "Mark a fenced assignment completed, failed, cancelled, or awaiting review. A current claim id is always required on this worker-facing tool.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -920,17 +966,18 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, deleteAssignment(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "artifacts.list",
-		Title:       "List collaboration artifacts",
-		Description: "List generic collaboration artifacts recorded for a work item.",
-		InputSchema: json.RawMessage(`{
+		Name:         "artifacts.list",
+		OutputSchema: listOutputSchema,
+		Title:        "List collaboration artifacts",
+		Description:  "List generic collaboration artifacts recorded for a work item.",
+		InputSchema: pagedSchema(json.RawMessage(`{
 			"type":"object",
 			"properties":{
 				"project_id":{"type":"string","minLength":1},
 				"work_item_id":{"type":"string","minLength":1}
 			},
 			"required":["project_id","work_item_id"]
-		}`),
+		}`)),
 		Annotations: readOnly,
 	}, listArtifacts(service))
 
@@ -951,9 +998,10 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, getArtifact(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "artifacts.create",
-		Title:       "Create collaboration artifact",
-		Description: "Record a generic collaboration artifact such as a brief, decision note, or handoff summary.",
+		Name:         "artifacts.create",
+		OutputSchema: recordOutputSchema,
+		Title:        "Create collaboration artifact",
+		Description:  "Record a generic collaboration artifact such as a brief, decision note, or handoff summary.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -972,17 +1020,18 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, createArtifact(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "evidence.list",
-		Title:       "List evidence",
-		Description: "List proof, output, or external locators recorded for a work item.",
-		InputSchema: json.RawMessage(`{
+		Name:         "evidence.list",
+		OutputSchema: listOutputSchema,
+		Title:        "List evidence",
+		Description:  "List proof, output, or external locators recorded for a work item.",
+		InputSchema: pagedSchema(json.RawMessage(`{
 			"type":"object",
 			"properties":{
 				"project_id":{"type":"string","minLength":1},
 				"work_item_id":{"type":"string","minLength":1}
 			},
 			"required":["project_id","work_item_id"]
-		}`),
+		}`)),
 		Annotations: readOnly,
 	}, listEvidence(service))
 
@@ -1003,9 +1052,10 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, getEvidence(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "evidence.record",
-		Title:       "Record evidence",
-		Description: "Record proof, output, or an external locator for a work item.",
+		Name:         "evidence.record",
+		OutputSchema: recordOutputSchema,
+		Title:        "Record evidence",
+		Description:  "Record proof, output, or an external locator for a work item.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -1025,17 +1075,18 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, recordEvidence(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "reviews.list",
-		Title:       "List reviews",
-		Description: "List structured review records for a work item.",
-		InputSchema: json.RawMessage(`{
+		Name:         "reviews.list",
+		OutputSchema: listOutputSchema,
+		Title:        "List reviews",
+		Description:  "List structured review records for a work item.",
+		InputSchema: pagedSchema(json.RawMessage(`{
 			"type":"object",
 			"properties":{
 				"project_id":{"type":"string","minLength":1},
 				"work_item_id":{"type":"string","minLength":1}
 			},
 			"required":["project_id","work_item_id"]
-		}`),
+		}`)),
 		Annotations: readOnly,
 	}, listReviews(service))
 
@@ -1056,9 +1107,10 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, getReview(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "reviews.record",
-		Title:       "Record review",
-		Description: "Record a structured review verdict for a work item or assignment.",
+		Name:         "reviews.record",
+		OutputSchema: recordOutputSchema,
+		Title:        "Record review",
+		Description:  "Record a structured review verdict for a work item or assignment.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -1076,9 +1128,10 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, recordReview(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "handoffs.create",
-		Title:       "Create handoff",
-		Description: "Create a structured handoff for another role, agent, or operator.",
+		Name:         "handoffs.create",
+		OutputSchema: recordOutputSchema,
+		Title:        "Create handoff",
+		Description:  "Create a structured handoff for another role, agent, or operator.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -1107,17 +1160,18 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, createHandoff(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "handoffs.list",
-		Title:       "List handoffs",
-		Description: "List structured handoffs for a work item.",
-		InputSchema: json.RawMessage(`{
+		Name:         "handoffs.list",
+		OutputSchema: listOutputSchema,
+		Title:        "List handoffs",
+		Description:  "List structured handoffs for a work item.",
+		InputSchema: pagedSchema(json.RawMessage(`{
 			"type":"object",
 			"properties":{
 				"project_id":{"type":"string","minLength":1},
 				"work_item_id":{"type":"string","minLength":1}
 			},
 			"required":["project_id","work_item_id"]
-		}`),
+		}`)),
 		Annotations: readOnly,
 	}, listHandoffs(service))
 
@@ -1226,17 +1280,18 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, acceptHandoffWithFollowUp(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "memory_entries.list",
-		Title:       "List memory entries",
-		Description: "List accepted project memory entries.",
-		InputSchema: json.RawMessage(`{
+		Name:         "memory_entries.list",
+		OutputSchema: listOutputSchema,
+		Title:        "List memory entries",
+		Description:  "List accepted project memory entries.",
+		InputSchema: pagedSchema(json.RawMessage(`{
 			"type":"object",
 			"properties":{
 				"project_id":{"type":"string","minLength":1},
 				"include_disabled":{"type":"boolean"}
 			},
 			"required":["project_id"]
-		}`),
+		}`)),
 		Annotations: readOnly,
 	}, listMemoryEntries(service))
 
@@ -1256,9 +1311,10 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, getMemoryEntry(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "memory_entries.create",
-		Title:       "Create memory entry",
-		Description: "Create an accepted project memory entry.",
+		Name:         "memory_entries.create",
+		OutputSchema: recordOutputSchema,
+		Title:        "Create memory entry",
+		Description:  "Create an accepted project memory entry.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -1308,9 +1364,10 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, deleteMemoryEntry(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "memory_candidates.create",
-		Title:       "Create memory candidate",
-		Description: "Create a proposed durable memory entry awaiting explicit approval.",
+		Name:         "memory_candidates.create",
+		OutputSchema: recordOutputSchema,
+		Title:        "Create memory candidate",
+		Description:  "Create a proposed durable memory entry awaiting explicit approval.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
@@ -1333,10 +1390,11 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 	}, createMemoryCandidate(service))
 
 	server.RegisterTool(mcp.Tool{
-		Name:        "memory_candidates.list",
-		Title:       "List memory candidates",
-		Description: "List project memory candidates. Pending candidates are returned by default.",
-		InputSchema: json.RawMessage(`{
+		Name:         "memory_candidates.list",
+		OutputSchema: listOutputSchema,
+		Title:        "List memory candidates",
+		Description:  "List project memory candidates. Pending candidates are returned by default.",
+		InputSchema: pagedSchema(json.RawMessage(`{
 			"type":"object",
 			"properties":{
 				"project_id":{"type":"string","minLength":1},
@@ -1344,7 +1402,7 @@ func RegisterTools(server *mcp.Server, service *core.Service, version string) {
 				"status":{"type":"string","enum":["pending","promoted","rejected"]}
 			},
 			"required":["project_id"]
-		}`),
+		}`)),
 		Annotations: readOnly,
 	}, listMemoryCandidates(service))
 
@@ -1521,13 +1579,17 @@ func listProjects(service *core.Service) mcp.ToolHandler {
 		if err != nil {
 			return mcp.CallToolResult{}, err
 		}
+		items, page, err := paginate(raw, items)
+		if err != nil {
+			return mcp.CallToolResult{}, err
+		}
 		if items == nil {
 			items = []core.Project{}
 		}
 		if len(items) == 0 {
 			return mcp.CallToolResult{
 				Content:           mcp.TextContent("No projects yet."),
-				StructuredContent: items,
+				StructuredContent: page,
 			}, nil
 		}
 		var b strings.Builder
@@ -1541,7 +1603,7 @@ func listProjects(service *core.Service) mcp.ToolHandler {
 		}
 		return mcp.CallToolResult{
 			Content:           mcp.TextContent(b.String()),
-			StructuredContent: items,
+			StructuredContent: page,
 		}, nil
 	}
 }
@@ -1665,7 +1727,8 @@ func createProject(service *core.Service) mcp.ToolHandler {
 			return mcp.CallToolResult{}, err
 		}
 		return mcp.CallToolResult{
-			Content: mcp.TextContent(fmt.Sprintf("Created project %s: %s", item.ID, item.Name)),
+			Content:           mcp.TextContent(fmt.Sprintf("Created project %s: %s", item.ID, item.Name)),
+			StructuredContent: item,
 		}, nil
 	}
 }
@@ -1711,7 +1774,8 @@ func updateProject(service *core.Service) mcp.ToolHandler {
 			return mcp.CallToolResult{}, err
 		}
 		return mcp.CallToolResult{
-			Content: mcp.TextContent(fmt.Sprintf("Updated project %s: %s", item.ID, item.Name)),
+			Content:           mcp.TextContent(fmt.Sprintf("Updated project %s: %s", item.ID, item.Name)),
+			StructuredContent: item,
 		}, nil
 	}
 }
@@ -1747,10 +1811,14 @@ func listRoots(service *core.Service) mcp.ToolHandler {
 		if err != nil {
 			return mcp.CallToolResult{}, err
 		}
+		items, page, err := paginate(raw, items)
+		if err != nil {
+			return mcp.CallToolResult{}, err
+		}
 		if len(items) == 0 {
 			return mcp.CallToolResult{
 				Content:           mcp.TextContent("No roots for project " + strings.TrimSpace(input.ProjectID) + "."),
-				StructuredContent: items,
+				StructuredContent: page,
 			}, nil
 		}
 		var b strings.Builder
@@ -1770,7 +1838,7 @@ func listRoots(service *core.Service) mcp.ToolHandler {
 		}
 		return mcp.CallToolResult{
 			Content:           mcp.TextContent(b.String()),
-			StructuredContent: items,
+			StructuredContent: page,
 		}, nil
 	}
 }
@@ -1889,10 +1957,14 @@ func listContextSources(service *core.Service) mcp.ToolHandler {
 		if err != nil {
 			return mcp.CallToolResult{}, err
 		}
+		items, page, err := paginate(raw, items)
+		if err != nil {
+			return mcp.CallToolResult{}, err
+		}
 		if len(items) == 0 {
 			return mcp.CallToolResult{
 				Content:           mcp.TextContent("No context sources for project " + strings.TrimSpace(input.ProjectID) + "."),
-				StructuredContent: items,
+				StructuredContent: page,
 			}, nil
 		}
 		var b strings.Builder
@@ -1909,7 +1981,7 @@ func listContextSources(service *core.Service) mcp.ToolHandler {
 		}
 		return mcp.CallToolResult{
 			Content:           mcp.TextContent(b.String()),
-			StructuredContent: items,
+			StructuredContent: page,
 		}, nil
 	}
 }
@@ -2164,15 +2236,19 @@ func listAssistantProposals(service *core.Service) mcp.ToolHandler {
 		if err != nil {
 			return mcp.CallToolResult{}, err
 		}
+		items, page, err := paginate(raw, items)
+		if err != nil {
+			return mcp.CallToolResult{}, err
+		}
 		if len(items) == 0 {
-			return mcp.CallToolResult{Content: mcp.TextContent("No assistant proposals yet."), StructuredContent: items}, nil
+			return mcp.CallToolResult{Content: mcp.TextContent("No assistant proposals yet."), StructuredContent: page}, nil
 		}
 		var b strings.Builder
 		fmt.Fprintf(&b, "Assistant proposals (%d):\n", len(items))
 		for _, item := range items {
 			fmt.Fprintf(&b, "- %s: [%s] %s (%d actions)\n", item.ID, item.Status, item.Proposal.Title, len(item.Proposal.Actions))
 		}
-		return mcp.CallToolResult{Content: mcp.TextContent(b.String()), StructuredContent: items}, nil
+		return mcp.CallToolResult{Content: mcp.TextContent(b.String()), StructuredContent: page}, nil
 	}
 }
 
@@ -2238,9 +2314,13 @@ func listProjectSkills(service *core.Service) mcp.ToolHandler {
 		if err != nil {
 			return mcp.CallToolResult{}, err
 		}
+		items, page, err := paginate(raw, items)
+		if err != nil {
+			return mcp.CallToolResult{}, err
+		}
 		return mcp.CallToolResult{
 			Content:           mcp.TextContent(formatProjectSkills("Project skills", items)),
-			StructuredContent: items,
+			StructuredContent: page,
 		}, nil
 	}
 }
@@ -2258,9 +2338,13 @@ func discoverProjectSkills(service *core.Service) mcp.ToolHandler {
 		if err != nil {
 			return mcp.CallToolResult{}, err
 		}
+		items, page, err := paginate(raw, items)
+		if err != nil {
+			return mcp.CallToolResult{}, err
+		}
 		return mcp.CallToolResult{
 			Content:           mcp.TextContent(formatProjectSkills("Discovered project skills", items)),
-			StructuredContent: items,
+			StructuredContent: page,
 		}, nil
 	}
 }
@@ -2312,11 +2396,15 @@ func listWorkItems(service *core.Service) mcp.ToolHandler {
 		if err != nil {
 			return mcp.CallToolResult{}, err
 		}
+		items, page, err := paginate(raw, items)
+		if err != nil {
+			return mcp.CallToolResult{}, err
+		}
 		if items == nil {
 			items = []core.WorkItem{}
 		}
 		if len(items) == 0 {
-			return mcp.CallToolResult{Content: mcp.TextContent("No work items yet."), StructuredContent: items}, nil
+			return mcp.CallToolResult{Content: mcp.TextContent("No work items yet."), StructuredContent: page}, nil
 		}
 		var b strings.Builder
 		fmt.Fprintf(&b, "Work items (%d):\n", len(items))
@@ -2327,7 +2415,7 @@ func listWorkItems(service *core.Service) mcp.ToolHandler {
 			}
 			b.WriteByte('\n')
 		}
-		return mcp.CallToolResult{Content: mcp.TextContent(b.String()), StructuredContent: items}, nil
+		return mcp.CallToolResult{Content: mcp.TextContent(b.String()), StructuredContent: page}, nil
 	}
 }
 
@@ -2390,7 +2478,8 @@ func createWorkItem(service *core.Service) mcp.ToolHandler {
 			return mcp.CallToolResult{}, err
 		}
 		return mcp.CallToolResult{
-			Content: mcp.TextContent(fmt.Sprintf("Created work item %s: %s", item.ID, item.Title)),
+			Content:           mcp.TextContent(fmt.Sprintf("Created work item %s: %s", item.ID, item.Title)),
+			StructuredContent: item,
 		}, nil
 	}
 }
@@ -2442,7 +2531,8 @@ func updateWorkItem(service *core.Service) mcp.ToolHandler {
 			return mcp.CallToolResult{}, err
 		}
 		return mcp.CallToolResult{
-			Content: mcp.TextContent(fmt.Sprintf("Updated work item %s: %s", item.ID, item.Title)),
+			Content:           mcp.TextContent(fmt.Sprintf("Updated work item %s: %s", item.ID, item.Title)),
+			StructuredContent: item,
 		}, nil
 	}
 }
@@ -2500,11 +2590,15 @@ func listRoles(service *core.Service) mcp.ToolHandler {
 		if err != nil {
 			return mcp.CallToolResult{}, err
 		}
+		items, page, err := paginate(raw, items)
+		if err != nil {
+			return mcp.CallToolResult{}, err
+		}
 		if items == nil {
 			items = []core.Role{}
 		}
 		if len(items) == 0 {
-			return mcp.CallToolResult{Content: mcp.TextContent("No roles yet."), StructuredContent: items}, nil
+			return mcp.CallToolResult{Content: mcp.TextContent("No roles yet."), StructuredContent: page}, nil
 		}
 		var b strings.Builder
 		fmt.Fprintf(&b, "Roles (%d):\n", len(items))
@@ -2518,7 +2612,7 @@ func listRoles(service *core.Service) mcp.ToolHandler {
 			}
 			b.WriteByte('\n')
 		}
-		return mcp.CallToolResult{Content: mcp.TextContent(b.String()), StructuredContent: items}, nil
+		return mcp.CallToolResult{Content: mcp.TextContent(b.String()), StructuredContent: page}, nil
 	}
 }
 
@@ -2548,7 +2642,8 @@ func createRole(service *core.Service) mcp.ToolHandler {
 			return mcp.CallToolResult{}, err
 		}
 		return mcp.CallToolResult{
-			Content: mcp.TextContent(fmt.Sprintf("Created role %s: %s", item.ID, item.Name)),
+			Content:           mcp.TextContent(fmt.Sprintf("Created role %s: %s", item.ID, item.Name)),
+			StructuredContent: item,
 		}, nil
 	}
 }
@@ -2602,7 +2697,8 @@ func updateRole(service *core.Service) mcp.ToolHandler {
 			return mcp.CallToolResult{}, err
 		}
 		return mcp.CallToolResult{
-			Content: mcp.TextContent(fmt.Sprintf("Updated role %s: %s", item.ID, item.Name)),
+			Content:           mcp.TextContent(fmt.Sprintf("Updated role %s: %s", item.ID, item.Name)),
+			StructuredContent: item,
 		}, nil
 	}
 }
@@ -2639,11 +2735,15 @@ func listAssignments(service *core.Service) mcp.ToolHandler {
 		if err != nil {
 			return mcp.CallToolResult{}, err
 		}
+		items, page, err := paginate(raw, items)
+		if err != nil {
+			return mcp.CallToolResult{}, err
+		}
 		if items == nil {
 			items = []core.Assignment{}
 		}
 		if len(items) == 0 {
-			return mcp.CallToolResult{Content: mcp.TextContent("No assignments yet."), StructuredContent: items}, nil
+			return mcp.CallToolResult{Content: mcp.TextContent("No assignments yet."), StructuredContent: page}, nil
 		}
 		var b strings.Builder
 		fmt.Fprintf(&b, "Assignments (%d):\n", len(items))
@@ -2655,7 +2755,7 @@ func listAssignments(service *core.Service) mcp.ToolHandler {
 			appendAssignmentClaimText(&b, item)
 			b.WriteByte('\n')
 		}
-		return mcp.CallToolResult{Content: mcp.TextContent(b.String()), StructuredContent: items}, nil
+		return mcp.CallToolResult{Content: mcp.TextContent(b.String()), StructuredContent: page}, nil
 	}
 }
 
@@ -2687,7 +2787,6 @@ func nextAssignments(service *core.Service) mcp.ToolHandler {
 		SkillIDs       *[]string `json:"skill_ids"`
 		ExecutionModes []string  `json:"execution_modes"`
 		Status         string    `json:"status"`
-		Limit          int       `json:"limit"`
 	}
 	return func(ctx context.Context, raw json.RawMessage) (mcp.CallToolResult, error) {
 		var input args
@@ -2705,14 +2804,17 @@ func nextAssignments(service *core.Service) mcp.ToolHandler {
 			AgentKind:      input.AgentKind,
 			SkillIDs:       skillIDs,
 			FilterSkills:   filterSkills,
-			Limit:          input.Limit,
 		})
+		if err != nil {
+			return mcp.CallToolResult{}, err
+		}
+		items, page, err := paginate(raw, items)
 		if err != nil {
 			return mcp.CallToolResult{}, err
 		}
 		return mcp.CallToolResult{
 			Content:           mcp.TextContent(formatAssignments("Compatible assignments", items)),
-			StructuredContent: items,
+			StructuredContent: page,
 		}, nil
 	}
 }
@@ -2751,7 +2853,8 @@ func createAssignment(service *core.Service) mcp.ToolHandler {
 			detail += " root=" + item.RootID
 		}
 		return mcp.CallToolResult{
-			Content: mcp.TextContent(detail),
+			Content:           mcp.TextContent(detail),
+			StructuredContent: item,
 		}, nil
 	}
 }
@@ -3030,9 +3133,13 @@ func listArtifacts(service *core.Service) mcp.ToolHandler {
 		if err != nil {
 			return mcp.CallToolResult{}, err
 		}
+		items, page, err := paginate(raw, items)
+		if err != nil {
+			return mcp.CallToolResult{}, err
+		}
 		return mcp.CallToolResult{
 			Content:           mcp.TextContent(formatArtifacts("Artifacts", items)),
-			StructuredContent: items,
+			StructuredContent: page,
 		}, nil
 	}
 }
@@ -3111,9 +3218,13 @@ func listEvidence(service *core.Service) mcp.ToolHandler {
 		if err != nil {
 			return mcp.CallToolResult{}, err
 		}
+		items, page, err := paginate(raw, items)
+		if err != nil {
+			return mcp.CallToolResult{}, err
+		}
 		return mcp.CallToolResult{
 			Content:           mcp.TextContent(formatEvidence("Evidence", items)),
-			StructuredContent: items,
+			StructuredContent: page,
 		}, nil
 	}
 }
@@ -3174,7 +3285,8 @@ func recordEvidence(service *core.Service) mcp.ToolHandler {
 			return mcp.CallToolResult{}, err
 		}
 		return mcp.CallToolResult{
-			Content: mcp.TextContent(fmt.Sprintf("Recorded evidence %s: %s", item.ID, item.Title)),
+			Content:           mcp.TextContent(fmt.Sprintf("Recorded evidence %s: %s", item.ID, item.Title)),
+			StructuredContent: item,
 		}, nil
 	}
 }
@@ -3193,9 +3305,13 @@ func listReviews(service *core.Service) mcp.ToolHandler {
 		if err != nil {
 			return mcp.CallToolResult{}, err
 		}
+		items, page, err := paginate(raw, items)
+		if err != nil {
+			return mcp.CallToolResult{}, err
+		}
 		return mcp.CallToolResult{
 			Content:           mcp.TextContent(formatReviews("Reviews", items)),
-			StructuredContent: items,
+			StructuredContent: page,
 		}, nil
 	}
 }
@@ -3252,7 +3368,8 @@ func recordReview(service *core.Service) mcp.ToolHandler {
 			return mcp.CallToolResult{}, err
 		}
 		return mcp.CallToolResult{
-			Content: mcp.TextContent(fmt.Sprintf("Recorded review %s: verdict=%s risk=%s", item.ID, item.Verdict, firstNonEmpty(item.Risk, "unset"))),
+			Content:           mcp.TextContent(fmt.Sprintf("Recorded review %s: verdict=%s risk=%s", item.ID, item.Verdict, firstNonEmpty(item.Risk, "unset"))),
+			StructuredContent: item,
 		}, nil
 	}
 }
@@ -3313,7 +3430,8 @@ func createHandoff(service *core.Service) mcp.ToolHandler {
 			detail += " status=" + item.Status
 		}
 		return mcp.CallToolResult{
-			Content: mcp.TextContent(detail),
+			Content:           mcp.TextContent(detail),
+			StructuredContent: item,
 		}, nil
 	}
 }
@@ -3332,9 +3450,13 @@ func listHandoffs(service *core.Service) mcp.ToolHandler {
 		if err != nil {
 			return mcp.CallToolResult{}, err
 		}
+		items, page, err := paginate(raw, items)
+		if err != nil {
+			return mcp.CallToolResult{}, err
+		}
 		return mcp.CallToolResult{
 			Content:           mcp.TextContent(formatHandoffs("Handoffs", items)),
-			StructuredContent: items,
+			StructuredContent: page,
 		}, nil
 	}
 }
@@ -3519,9 +3641,13 @@ func listMemoryEntries(service *core.Service) mcp.ToolHandler {
 		if err != nil {
 			return mcp.CallToolResult{}, err
 		}
+		items, page, err := paginate(raw, items)
+		if err != nil {
+			return mcp.CallToolResult{}, err
+		}
 		return mcp.CallToolResult{
 			Content:           mcp.TextContent(formatMemoryEntries("Memory entries", items)),
-			StructuredContent: items,
+			StructuredContent: page,
 		}, nil
 	}
 }
@@ -3573,7 +3699,8 @@ func createMemoryEntry(service *core.Service) mcp.ToolHandler {
 			return mcp.CallToolResult{}, err
 		}
 		return mcp.CallToolResult{
-			Content: mcp.TextContent(fmt.Sprintf("Created memory entry %s: %s", item.ID, item.Title)),
+			Content:           mcp.TextContent(fmt.Sprintf("Created memory entry %s: %s", item.ID, item.Title)),
+			StructuredContent: item,
 		}, nil
 	}
 }
@@ -3621,7 +3748,8 @@ func updateMemoryEntry(service *core.Service) mcp.ToolHandler {
 			return mcp.CallToolResult{}, err
 		}
 		return mcp.CallToolResult{
-			Content: mcp.TextContent(fmt.Sprintf("Updated memory entry %s: %s", item.ID, item.Title)),
+			Content:           mcp.TextContent(fmt.Sprintf("Updated memory entry %s: %s", item.ID, item.Title)),
+			StructuredContent: item,
 		}, nil
 	}
 }
@@ -3682,7 +3810,8 @@ func createMemoryCandidate(service *core.Service) mcp.ToolHandler {
 			return mcp.CallToolResult{}, err
 		}
 		return mcp.CallToolResult{
-			Content: mcp.TextContent(fmt.Sprintf("Created memory candidate %s: %s", item.ID, item.Title)),
+			Content:           mcp.TextContent(fmt.Sprintf("Created memory candidate %s: %s", item.ID, item.Title)),
+			StructuredContent: item,
 		}, nil
 	}
 }
@@ -3706,9 +3835,13 @@ func listMemoryCandidates(service *core.Service) mcp.ToolHandler {
 		if err != nil {
 			return mcp.CallToolResult{}, err
 		}
+		items, page, err := paginate(raw, items)
+		if err != nil {
+			return mcp.CallToolResult{}, err
+		}
 		return mcp.CallToolResult{
 			Content:           mcp.TextContent(formatMemoryCandidates("Memory candidates", items)),
-			StructuredContent: items,
+			StructuredContent: page,
 		}, nil
 	}
 }
