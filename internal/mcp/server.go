@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"sync"
 
 	"github.com/hecatehq/cairnline/internal/core"
@@ -118,10 +119,11 @@ func (s *Server) HandleMessage(ctx context.Context, raw []byte) ([]byte, bool) {
 	if req.JSONRPC != "2.0" {
 		return encodeResponse(errorResponse(req.ID, NewError(ErrCodeInvalidRequest, "jsonrpc must be \"2.0\""))), true
 	}
-	result, rpcErr := s.dispatch(ctx, req)
 	if req.IsNotification() {
+		// A missing request ID must never turn tools/call into an unacknowledged mutation.
 		return nil, false
 	}
+	result, rpcErr := s.dispatch(ctx, req)
 	if rpcErr != nil {
 		return encodeResponse(errorResponse(req.ID, rpcErr)), true
 	}
@@ -189,6 +191,7 @@ func (s *Server) handleListTools() ListToolsResult {
 	for _, item := range s.tools {
 		tools = append(tools, item.descriptor)
 	}
+	sort.Slice(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
 	return ListToolsResult{Tools: tools}
 }
 

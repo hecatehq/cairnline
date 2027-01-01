@@ -28,7 +28,7 @@ jobs:
 
       # The Project Status view bundle is gitignored and built from source. Build
       # it before the Go steps so the //go:embed all:views/dist directory carries
-      # the real bundle (not just the .gitkeep placeholder + "not built" fallback)
+      # the real bundle
       # when Go compiles and tests run. Order matters: JS build before Go.
       - name: Build embedded views bundle
         working-directory: internal/app/views
@@ -38,6 +38,11 @@ jobs:
 
       - name: Test
         run: go test ./...
+
+      - name: Verify the stdio contract with the MCP SDK
+        run: |
+          go build -o "$RUNNER_TEMP/cairnline" ./cmd/cairnline
+          bun internal/app/views/verify/stdio.ts "$RUNNER_TEMP/cairnline"
 
       - name: Vet
         run: go vet ./...

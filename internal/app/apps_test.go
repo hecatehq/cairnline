@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"embed"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -110,5 +111,18 @@ func TestProjectStatusApp_EmbeddedHTMLNonEmpty(t *testing.T) {
 	}
 	if !strings.Contains(app.HTML, "Content-Security-Policy") {
 		t.Fatalf("embedded HTML is missing its CSP meta tag")
+	}
+}
+
+func TestSourceOnlyServerAdvertisesNoApp(t *testing.T) {
+	saved := projectStatusViewFS
+	projectStatusViewFS = embed.FS{}
+	t.Cleanup(func() { projectStatusViewFS = saved })
+	server := NewServer(core.NewService(core.NewMemoryStore()), "test")
+	for _, method := range []string{"initialize", "tools/list", "resources/list"} {
+		response := appServerResponse(t, server, `{"jsonrpc":"2.0","id":1,"method":"`+method+`","params":{}}`)
+		if !strings.Contains(response, `"result"`) || strings.Contains(response, "io.modelcontextprotocol/ui") || strings.Contains(response, projectStatusAppURI) {
+			t.Fatalf("%s advertised missing UI or failed: %.500s", method, response)
+		}
 	}
 }

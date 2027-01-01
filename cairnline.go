@@ -270,3 +270,13 @@ type MCPServer = mcp.Server
 func NewMCPServer(service *Service, version string) *MCPServer {
 	return app.NewServer(service, version)
 }
+
+// NewScopedMCPServer binds a least-privilege stdio or embedded registry to one project.
+func NewScopedMCPServer(service *Service, version, profile, projectID, workerID string) (*MCPServer, error) {
+	return app.NewScopedServer(service, version, profile, projectID, workerID)
+}
+
+// EvaluateWorkItemCloseoutReadiness applies portable closeout rules to host-projected records.
+func EvaluateWorkItemCloseoutReadiness(work WorkItem, assignments []Assignment, evidence []Evidence, reviews []Review, handoffs []Handoff) WorkItemCloseoutReadiness {
+	return core.EvaluateWorkItemCloseoutReadiness(work, assignments, evidence, reviews, handoffs)
+}

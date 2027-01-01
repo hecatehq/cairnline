@@ -8,11 +8,15 @@ if [[ -z "${version}" ]]; then
 fi
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-dist="${root}/dist"
-tmp="${dist}/tmp"
-
-rm -rf "${dist}"
-mkdir -p "${tmp}"
+cd "$root"
+make views
+go test ./internal/app -run '^TestProjectStatusView_BundleBuiltAndFresh$'
+# Stage this run separately. A failed verification leaves earlier archives intact.
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+dist="$stage/dist"
+tmp="$stage/tmp"
+mkdir -p "$dist" "$tmp"
 
 targets=(
   "darwin/amd64"
@@ -43,5 +47,13 @@ for target in "${targets[@]}"; do
   tar -C "${work}" -czf "${dist}/${name}.tar.gz" "${binary}" README.md LICENSE
 done
 
-(cd "${dist}" && shasum -a 256 cairnline_*.tar.gz > checksums.txt)
-rm -rf "${tmp}"
+# Inspect the extracted native archive before publishing any checksum.
+host="$(go env GOHOSTOS)_$(go env GOHOSTARCH)"
+native="cairnline"
+if [[ "$host" == windows_* ]]; then native="cairnline.exe"; fi
+mkdir -p "$tmp/verify"
+tar -C "$tmp/verify" -xzf "$dist/cairnline_${version}_$host.tar.gz"
+bun internal/app/views/verify/stdio.ts "$tmp/verify/$native"
+(cd "$dist" && shasum -a 256 cairnline_*.tar.gz > checksums.txt)
+mkdir -p "$root/dist"
+mv "$dist"/*.tar.gz "$dist/checksums.txt" "$root/dist/"

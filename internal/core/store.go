@@ -28,6 +28,8 @@ type Store interface {
 	ListWorkItems(ctx context.Context, projectID string) ([]WorkItem, error)
 	GetWorkItem(ctx context.Context, projectID, id string) (WorkItem, error)
 	CreateWorkItem(ctx context.Context, item WorkItem) (WorkItem, error)
+	CloseWorkItem(ctx context.Context, item WorkItem, expected time.Time) (WorkItem, error)
+	ReplaceAssignment(ctx context.Context, replacement Assignment, expected time.Time) (Assignment, error)
 	UpdateWorkItem(ctx context.Context, item WorkItem) (WorkItem, error)
 	DeleteWorkItem(ctx context.Context, projectID, id string) error
 
@@ -42,7 +44,7 @@ type Store interface {
 	CreateAssignment(ctx context.Context, assignment Assignment) (Assignment, error)
 	RestoreAssignmentSnapshot(ctx context.Context, assignment Assignment) (Assignment, error)
 	UpdateQueuedAssignment(ctx context.Context, projectID, id string, update QueuedAssignmentUpdate, now func() time.Time) (Assignment, error)
-	ClaimAssignmentWithLease(ctx context.Context, projectID, id, claimedBy string, lease AssignmentClaimLease, leaseTTL time.Duration, now func() time.Time) (Assignment, error)
+	ClaimAssignmentWithLease(ctx context.Context, projectID, id, claimedBy string, lease AssignmentClaimLease, leaseTTL time.Duration, now func() time.Time, pullRevision ...time.Time) (Assignment, error)
 	RenewAssignmentClaim(ctx context.Context, projectID, id, claimID string, leaseTTL time.Duration, now func() time.Time) (Assignment, error)
 	RecoverAssignmentClaim(ctx context.Context, projectID, id, expectedClaimID string, now func() time.Time) (Assignment, error)
 	PrepareAssignmentWithClaim(ctx context.Context, projectID, id string, preparation AssignmentPreparation, now func() time.Time) (Assignment, error)
@@ -66,7 +68,7 @@ type Store interface {
 
 	ListEvidence(ctx context.Context, projectID, workItemID string) ([]Evidence, error)
 	GetEvidence(ctx context.Context, projectID, workItemID, id string) (Evidence, error)
-	CreateEvidence(ctx context.Context, evidence Evidence) (Evidence, error)
+	CreateEvidence(ctx context.Context, evidence Evidence, fence ...string) (Evidence, error)
 
 	ListReviews(ctx context.Context, projectID, workItemID string) ([]Review, error)
 	GetReview(ctx context.Context, projectID, workItemID, id string) (Review, error)

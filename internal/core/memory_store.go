@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -63,7 +64,7 @@ func (s *MemoryStore) ListProjects(ctx context.Context) ([]Project, error) {
 		items = append(items, item)
 	}
 	slices.SortFunc(items, func(a, b Project) int {
-		return b.UpdatedAt.Compare(a.UpdatedAt)
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), compareString(a.ID, b.ID))
 	})
 	return items, nil
 }
@@ -208,7 +209,7 @@ func (s *MemoryStore) ListWorkItems(ctx context.Context, projectID string) ([]Wo
 		items = append(items, item)
 	}
 	slices.SortFunc(items, func(a, b WorkItem) int {
-		return b.UpdatedAt.Compare(a.UpdatedAt)
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), compareString(a.ID, b.ID))
 	})
 	return items, nil
 }
@@ -310,7 +311,7 @@ func (s *MemoryStore) ListRoles(ctx context.Context, projectID string) ([]Role, 
 		items = append(items, item)
 	}
 	slices.SortFunc(items, func(a, b Role) int {
-		return compareString(a.Name, b.Name)
+		return cmp.Or(compareString(a.Name, b.Name), compareString(a.ID, b.ID))
 	})
 	return items, nil
 }
@@ -387,7 +388,7 @@ func (s *MemoryStore) ListAssignments(ctx context.Context, projectID string) ([]
 		items = append(items, cloneAssignment(item))
 	}
 	slices.SortFunc(items, func(a, b Assignment) int {
-		return b.UpdatedAt.Compare(a.UpdatedAt)
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), compareString(a.ID, b.ID))
 	})
 	return items, nil
 }
@@ -419,6 +420,9 @@ func (s *MemoryStore) CreateAssignment(ctx context.Context, assignment Assignmen
 	if _, ok := s.workItems[assignment.ProjectID][assignment.WorkItemID]; !ok {
 		return Assignment{}, ErrNotFound
 	}
+	if assignment.Status == AssignmentQueued && workItemClosed(s.workItems[assignment.ProjectID][assignment.WorkItemID].Status) {
+		return Assignment{}, ErrConflict
+	}
 	if assignment.RoleID != "" {
 		if _, ok := s.roles[assignment.ProjectID][assignment.RoleID]; !ok {
 			return Assignment{}, ErrNotFound
@@ -435,7 +439,7 @@ func (s *MemoryStore) CreateAssignment(ctx context.Context, assignment Assignmen
 	return cloneAssignment(stored), nil
 }
 
-// RestoreAssignmentSnapshot atomically replaces an assignment during offline
+// RestoreAssignmentSnapshot inserts or replaces an assignment during offline
 // snapshot import. It is intentionally not exposed through Service or MCP.
 func (s *MemoryStore) RestoreAssignmentSnapshot(ctx context.Context, assignment Assignment) (Assignment, error) {
 	s.mu.Lock()
@@ -450,11 +454,9 @@ func (s *MemoryStore) RestoreAssignmentSnapshot(ctx context.Context, assignment 
 	if _, ok := s.workItems[assignment.ProjectID][assignment.WorkItemID]; !ok {
 		return Assignment{}, ErrNotFound
 	}
-	if _, ok := s.roles[assignment.ProjectID][assignment.RoleID]; !ok {
-		return Assignment{}, ErrNotFound
-	}
-	if _, ok := s.assignments[assignment.ProjectID][assignment.ID]; !ok {
-		return Assignment{}, ErrNotFound
+	// Historical assignments can outlive their role.
+	if s.assignments[assignment.ProjectID] == nil {
+		s.assignments[assignment.ProjectID] = make(map[string]Assignment)
 	}
 	stored := cloneAssignment(assignment)
 	s.assignments[assignment.ProjectID][assignment.ID] = stored
@@ -477,6 +479,9 @@ func (s *MemoryStore) UpdateQueuedAssignment(ctx context.Context, projectID, id 
 	current, ok := s.assignments[projectID][id]
 	if !ok {
 		return Assignment{}, ErrNotFound
+	}
+	if workItemClosed(s.workItems[projectID][update.Replacement.WorkItemID].Status) || current.ReplacesAssignmentID != "" && current.WorkItemID != update.Replacement.WorkItemID {
+		return Assignment{}, ErrConflict
 	}
 	if !queuedAssignmentSnapshotMatches(current, update) {
 		return Assignment{}, ErrConflict
@@ -564,7 +569,7 @@ func clearAssignmentClaimReservation(assignment *Assignment) {
 	assignment.Claim = &claim
 }
 
-func (s *MemoryStore) ClaimAssignmentWithLease(ctx context.Context, projectID, id, claimedBy string, lease AssignmentClaimLease, leaseTTL time.Duration, now func() time.Time) (Assignment, error) {
+func (s *MemoryStore) ClaimAssignmentWithLease(ctx context.Context, projectID, id, claimedBy string, lease AssignmentClaimLease, leaseTTL time.Duration, now func() time.Time, pullRevision ...time.Time) (Assignment, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -577,6 +582,12 @@ func (s *MemoryStore) ClaimAssignmentWithLease(ctx context.Context, projectID, i
 	item, ok := s.assignments[projectID][id]
 	if !ok {
 		return Assignment{}, ErrNotFound
+	}
+	if workItemClosed(s.workItems[projectID][item.WorkItemID].Status) {
+		return Assignment{}, ErrConflict
+	}
+	if len(pullRevision) > 0 && (item.ExecutionMode != ExecutionMCPPull || !item.UpdatedAt.Equal(pullRevision[0])) {
+		return Assignment{}, ErrConflict
 	}
 	if item.Status != AssignmentQueued {
 		return Assignment{}, ErrConflict
@@ -948,6 +959,11 @@ func (s *MemoryStore) DeleteAssignment(ctx context.Context, projectID, id string
 	if _, ok := s.assignments[projectID][id]; !ok {
 		return ErrNotFound
 	}
+	for _, item := range s.assignments[projectID] {
+		if item.ReplacesAssignmentID == id || item.ID == id && (item.ReplacesAssignmentID != "" || item.Claim != nil && !isTerminalAssignmentStatus(item.Status)) {
+			return ErrConflict
+		}
+	}
 	delete(s.assignments[projectID], id)
 	for artifactID, artifact := range s.artifacts[projectID] {
 		if artifact.AssignmentID == id {
@@ -1051,7 +1067,7 @@ func (s *MemoryStore) ListEvidence(ctx context.Context, projectID, workItemID st
 		}
 	}
 	slices.SortFunc(items, func(a, b Evidence) int {
-		return b.UpdatedAt.Compare(a.UpdatedAt)
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), compareString(a.ID, b.ID))
 	})
 	return items, nil
 }
@@ -1070,12 +1086,15 @@ func (s *MemoryStore) GetEvidence(ctx context.Context, projectID, workItemID, id
 	return item, nil
 }
 
-func (s *MemoryStore) CreateEvidence(ctx context.Context, evidence Evidence) (Evidence, error) {
+func (s *MemoryStore) CreateEvidence(ctx context.Context, evidence Evidence, fence ...string) (Evidence, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if err := s.requireWorkItemLocked(evidence.ProjectID, evidence.WorkItemID); err != nil {
 		return Evidence{}, err
+	}
+	if len(fence) > 0 && !CanReportEvidence(s.assignments[evidence.ProjectID][evidence.AssignmentID], fence[0]) {
+		return Evidence{}, ErrConflict
 	}
 	if evidence.AssignmentID != "" {
 		assignment, ok := s.assignments[evidence.ProjectID][evidence.AssignmentID]
@@ -1107,7 +1126,7 @@ func (s *MemoryStore) ListReviews(ctx context.Context, projectID, workItemID str
 		}
 	}
 	slices.SortFunc(items, func(a, b Review) int {
-		return b.UpdatedAt.Compare(a.UpdatedAt)
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), compareString(a.ID, b.ID))
 	})
 	return items, nil
 }
@@ -1168,7 +1187,7 @@ func (s *MemoryStore) ListHandoffs(ctx context.Context, projectID, workItemID st
 		}
 	}
 	slices.SortFunc(items, func(a, b Handoff) int {
-		return b.UpdatedAt.Compare(a.UpdatedAt)
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), compareString(a.ID, b.ID))
 	})
 	return items, nil
 }
@@ -1348,6 +1367,9 @@ func (s *MemoryStore) AcceptHandoffWithFollowUp(ctx context.Context, command Acc
 		workItem, ok := s.workItems[command.ProjectID][targetWorkItemID]
 		if !ok {
 			return HandoffFollowUpResult{}, ErrNotFound
+		}
+		if workItemClosed(workItem.Status) {
+			return HandoffFollowUpResult{}, ErrConflict
 		}
 		if workItem.RootID != "" {
 			project, ok := s.projects[command.ProjectID]
@@ -1594,7 +1616,7 @@ func compareMemoryEntries(a, b MemoryEntry) int {
 		return 1
 	}
 	if !a.UpdatedAt.Equal(b.UpdatedAt) {
-		return b.UpdatedAt.Compare(a.UpdatedAt)
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), compareString(a.ID, b.ID))
 	}
 	if a.Title != b.Title {
 		return compareStrings(a.Title, b.Title)
@@ -1607,7 +1629,7 @@ func compareMemoryCandidates(a, b MemoryCandidate) int {
 		return memoryCandidateSortRank(a.Status) - memoryCandidateSortRank(b.Status)
 	}
 	if !a.UpdatedAt.Equal(b.UpdatedAt) {
-		return b.UpdatedAt.Compare(a.UpdatedAt)
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), compareString(a.ID, b.ID))
 	}
 	if a.Title != b.Title {
 		return compareStrings(a.Title, b.Title)
@@ -1747,7 +1769,7 @@ func (s *MemoryStore) ListAssistantProposals(ctx context.Context, projectID stri
 		items = append(items, cloneAssistantProposalRecord(item))
 	}
 	slices.SortFunc(items, func(a, b AssistantProposalRecord) int {
-		return b.UpdatedAt.Compare(a.UpdatedAt)
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), compareString(a.ID, b.ID))
 	})
 	return items, nil
 }

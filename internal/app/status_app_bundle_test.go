@@ -78,13 +78,12 @@ func computeViewsSrcHash(t *testing.T) string {
 
 // TestProjectStatusView_BundleBuiltAndFresh is the structural guard: `go test`
 // fails loudly if the embedded Project Status bundle is missing (never built —
-// only the dist/.gitkeep placeholder + "not built" fallback are present) or stale
+// only dist/.gitkeep is present) or stale
 // (a src file changed since the last `bun run build`). This is deliberately NOT
 // skipped: forgetting to build, or forgetting to rebuild after editing src, is a
 // hard, immediate `go test` failure — not merely a CI diff-check.
 //
-// go build / go install are unaffected: they compile and the app serves the "view
-// not built" placeholder until built. Refresh with `bun run build` in
+// go build / go install are unaffected: they compile in text mode. Refresh with `bun run build` in
 // internal/app/views (or `make views` / `go generate ./...`).
 func TestProjectStatusView_BundleBuiltAndFresh(t *testing.T) {
 	html := ProjectStatusApp().HTML

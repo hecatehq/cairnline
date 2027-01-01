@@ -426,22 +426,24 @@ func (ref ExecutionRef) Empty() bool {
 }
 
 type Assignment struct {
-	ID                string                `json:"id"`
-	ProjectID         string                `json:"project_id"`
-	WorkItemID        string                `json:"work_item_id"`
-	RoleID            string                `json:"role_id"`
-	RootID            string                `json:"root_id,omitempty"`
-	ExecutionMode     string                `json:"execution_mode"`
-	Status            string                `json:"status"`
-	DesiredAgent      DesiredAgent          `json:"desired_agent,omitempty"`
-	ClaimedBy         string                `json:"claimed_by,omitempty"`
-	Claim             *AssignmentClaimLease `json:"claim,omitempty"`
-	ExecutionRef      ExecutionRef          `json:"execution_ref,omitzero"`
-	ContextSnapshotID string                `json:"context_snapshot_id,omitempty"`
-	CreatedAt         time.Time             `json:"created_at"`
-	UpdatedAt         time.Time             `json:"updated_at"`
-	StartedAt         time.Time             `json:"started_at,omitempty"`
-	CompletedAt       time.Time             `json:"completed_at,omitempty"`
+	ReplacesAssignmentID string                `json:"replaces_assignment_id,omitempty"`
+	ReplacementReason    string                `json:"replacement_reason,omitempty"`
+	ID                   string                `json:"id"`
+	ProjectID            string                `json:"project_id"`
+	WorkItemID           string                `json:"work_item_id"`
+	RoleID               string                `json:"role_id"`
+	RootID               string                `json:"root_id,omitempty"`
+	ExecutionMode        string                `json:"execution_mode"`
+	Status               string                `json:"status"`
+	DesiredAgent         DesiredAgent          `json:"desired_agent,omitempty"`
+	ClaimedBy            string                `json:"claimed_by,omitempty"`
+	Claim                *AssignmentClaimLease `json:"claim,omitempty"`
+	ExecutionRef         ExecutionRef          `json:"execution_ref,omitzero"`
+	ContextSnapshotID    string                `json:"context_snapshot_id,omitempty"`
+	CreatedAt            time.Time             `json:"created_at"`
+	UpdatedAt            time.Time             `json:"updated_at"`
+	StartedAt            time.Time             `json:"started_at,omitempty"`
+	CompletedAt          time.Time             `json:"completed_at,omitempty"`
 }
 
 // AssignmentClaimLease is a server-issued fencing generation for a portable

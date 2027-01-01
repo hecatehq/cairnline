@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -14,6 +15,20 @@ import (
 	"testing"
 	"time"
 )
+
+func TestCommandRejectsPositionalArgumentsBeforeOpeningDatabase(t *testing.T) {
+	for _, args := range [][]string{{"serve", "-profile", "worker"}, {"--", "-profile", "worker"}, {"-profile", "worker", "extra"}} {
+		db := filepath.Join(t.TempDir(), "projects.db")
+		cmd := exec.CommandContext(t.Context(), "go", append([]string{"run", ".", "-db", db}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err == nil || !bytes.Contains(out, []byte("unexpected positional arguments")) {
+			t.Fatalf("args %v: got %q, err=%v", args, out, err)
+		}
+		if _, err := os.Stat(db); !os.IsNotExist(err) {
+			t.Fatalf("database opened for invalid args: %v", err)
+		}
+	}
+}
 
 func TestCommand_VersionFlag(t *testing.T) {
 	tests := []struct {

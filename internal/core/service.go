@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -663,6 +664,16 @@ func (s *Service) UpdateWorkItem(ctx context.Context, input WorkItem) (WorkItem,
 		CreatedAt:       existing.CreatedAt,
 		UpdatedAt:       s.now(),
 	}
+	if item.Status == WorkStatusDone {
+		// An identical close request after a lost response must not advance the revision.
+		if existing.Status == WorkStatusDone && existing.Title == item.Title && existing.Brief == item.Brief && existing.Priority == item.Priority && existing.OwnerRoleID == item.OwnerRoleID && existing.RootID == item.RootID && slices.Equal(existing.ReviewerRoleIDs, item.ReviewerRoleIDs) {
+			return existing, nil
+		}
+		if !input.UpdatedAt.IsZero() && !input.UpdatedAt.Equal(existing.UpdatedAt) {
+			return WorkItem{}, ErrConflict
+		}
+		return s.store.CloseWorkItem(ctx, item, existing.UpdatedAt)
+	}
 	return s.store.UpdateWorkItem(ctx, item)
 }
 
@@ -794,9 +805,19 @@ func (s *Service) ListCompatibleAssignments(ctx context.Context, projectID strin
 	if err != nil {
 		return nil, err
 	}
+	closed := make(map[string]bool)
+	if status == AssignmentQueued && len(items) > 0 {
+		work, err := s.store.ListWorkItems(ctx, projectID)
+		if err != nil {
+			return nil, err
+		}
+		for _, w := range work {
+			closed[w.ID] = workItemClosed(w.Status)
+		}
+	}
 	var out []Assignment
 	for _, item := range items {
-		if item.Status != status {
+		if item.Status != status || closed[item.WorkItemID] {
 			continue
 		}
 		if !containsStringValue(executionModes, item.ExecutionMode) {
@@ -817,6 +838,9 @@ func (s *Service) ListCompatibleAssignments(ctx context.Context, projectID strin
 }
 
 func (s *Service) CreateAssignment(ctx context.Context, input Assignment) (Assignment, error) {
+	if input.ReplacesAssignmentID != "" || input.ReplacementReason != "" {
+		return Assignment{}, ErrInvalid
+	}
 	projectID := strings.TrimSpace(input.ProjectID)
 	workItemID := strings.TrimSpace(input.WorkItemID)
 	roleID := strings.TrimSpace(input.RoleID)
@@ -952,6 +976,15 @@ func (s *Service) GetAssignment(ctx context.Context, projectID, id string) (Assi
 // other untrusted worker surfaces must use the corresponding WithClaim methods
 // for every later lifecycle mutation.
 func (s *Service) ClaimAssignmentWithLease(ctx context.Context, projectID, id, claimedBy string) (Assignment, error) {
+	return s.claimAssignmentWithLease(ctx, projectID, id, claimedBy)
+}
+
+// ClaimPullAssignment checks the observed revision and execution mode under the store lock.
+func (s *Service) ClaimPullAssignment(ctx context.Context, a Assignment, worker string) (Assignment, error) {
+	return s.claimAssignmentWithLease(ctx, a.ProjectID, a.ID, worker, a.UpdatedAt)
+}
+
+func (s *Service) claimAssignmentWithLease(ctx context.Context, projectID, id, claimedBy string, pullRevision ...time.Time) (Assignment, error) {
 	projectID = strings.TrimSpace(projectID)
 	id = strings.TrimSpace(id)
 	claimedBy = strings.TrimSpace(claimedBy)
@@ -968,7 +1001,7 @@ func (s *Service) ClaimAssignmentWithLease(ctx context.Context, projectID, id, c
 	if err != nil {
 		return Assignment{}, fmt.Errorf("generate assignment claim fence: %w", err)
 	}
-	return s.store.ClaimAssignmentWithLease(ctx, projectID, id, claimedBy, AssignmentClaimLease{ID: claimID}, s.assignmentClaimLeaseTTL, s.now)
+	return s.store.ClaimAssignmentWithLease(ctx, projectID, id, claimedBy, AssignmentClaimLease{ID: claimID}, s.assignmentClaimLeaseTTL, s.now, pullRevision...)
 }
 
 // RenewAssignmentClaim renews an unexpired pre-start reservation without ever
@@ -1187,6 +1220,10 @@ func (s *Service) UpdateAssignmentStatus(ctx context.Context, projectID, id, sta
 		return Assignment{}, errors.Join(ErrInvalid, errors.New("assignment status must be running, awaiting_approval, or awaiting_review"))
 	}
 	return s.store.UpdateAssignmentStatus(ctx, projectID, id, status, normalizeExecutionRef(executionRef), s.now)
+}
+
+func (s *Service) CurrentWorkerClaim(a Assignment, claimID string) bool {
+	return !isTerminalAssignmentStatus(a.Status) && assignmentClaimAllowsMutation(a, claimID, s.now())
 }
 
 func (s *Service) AssignmentContext(ctx context.Context, projectID, id string) (AssignmentContext, error) {
@@ -1424,6 +1461,19 @@ func (s *Service) GetEvidence(ctx context.Context, projectID, workItemID, id str
 }
 
 func (s *Service) CreateEvidence(ctx context.Context, input Evidence) (Evidence, error) {
+	return s.createEvidence(ctx, input)
+}
+
+func CanReportEvidence(a Assignment, claimID string) bool {
+	return a.ExecutionMode == ExecutionMCPPull && a.Status == AssignmentRunning && a.Claim != nil && a.Claim.ID == claimID && claimID != ""
+}
+
+func (s *Service) ReportEvidence(ctx context.Context, input Evidence, claimID string) (Evidence, error) {
+	input.TrustLabel = "agent_reported"
+	return s.createEvidence(ctx, input, claimID)
+}
+
+func (s *Service) createEvidence(ctx context.Context, input Evidence, fence ...string) (Evidence, error) {
 	projectID := strings.TrimSpace(input.ProjectID)
 	workItemID := strings.TrimSpace(input.WorkItemID)
 	title := strings.TrimSpace(input.Title)
@@ -1474,7 +1524,7 @@ func (s *Service) CreateEvidence(ctx context.Context, input Evidence) (Evidence,
 		CreatedAt:    createdAt,
 		UpdatedAt:    updatedAt,
 	}
-	return s.store.CreateEvidence(ctx, item)
+	return s.store.CreateEvidence(ctx, item, fence...)
 }
 
 func (s *Service) ListReviews(ctx context.Context, projectID, workItemID string) ([]Review, error) {
