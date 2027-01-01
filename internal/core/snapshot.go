@@ -104,11 +104,52 @@ func (s *Service) ExportSnapshot(ctx context.Context) (Snapshot, error) {
 	return snapshot, nil
 }
 
+// Import is an offline upsert. Validate both the standalone snapshot and
+// the history it would leave behind, including destination-only successors.
+func (s *Service) validateSnapshotAssignments(ctx context.Context, incoming []Assignment) error {
+	if err := validateReplacements(incoming); err != nil {
+		return err
+	}
+	updates := make(map[string]map[string]Assignment)
+	for _, a := range incoming {
+		if updates[a.ProjectID] == nil {
+			updates[a.ProjectID] = make(map[string]Assignment)
+		}
+		updates[a.ProjectID][a.ID] = a
+	}
+	for project, byID := range updates {
+		existing, err := s.store.ListAssignments(ctx, project)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		for _, a := range existing {
+			if replacement, ok := byID[a.ID]; ok {
+				if replacement.ReplacesAssignmentID != a.ReplacesAssignmentID {
+					return errors.Join(ErrInvalid, errors.New("cannot change assignment ancestry"))
+				}
+			} else {
+				byID[a.ID] = a
+			}
+		}
+		merged := make([]Assignment, 0, len(byID))
+		for _, a := range byID {
+			merged = append(merged, a)
+		}
+		if err := validateReplacements(merged); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Service) ImportSnapshot(ctx context.Context, snapshot Snapshot) (Snapshot, error) {
 	if snapshot.Version != SnapshotVersion && snapshot.Version != legacySnapshotVersion {
 		return Snapshot{}, errors.Join(ErrInvalid, fmt.Errorf("snapshot version %d is unsupported", snapshot.Version))
 	}
-	if err := validateReplacements(snapshot.Assignments); err != nil {
+	if err := s.validateSnapshotAssignments(ctx, snapshot.Assignments); err != nil {
 		return Snapshot{}, err
 	}
 	for _, item := range snapshot.Assignments {

@@ -205,10 +205,29 @@ func TestScopedCoordination(t *testing.T) {
 			if restored.ReplacesAssignmentID != "a" || restored.ReplacementReason != "retry" {
 				t.Fatal(restored)
 			}
+			// Conflicts with target-only history must fail before any upsert.
+			fork := next
+			fork.ID = "other-successor"
+			stale := c.Assignment{ID: "a", ProjectID: "p", WorkItemID: "w", RoleID: "r", Status: c.AssignmentQueued}
+			for _, rows := range [][]c.Assignment{{failed, fork}, {stale}} {
+				incoming := c.Snapshot{Version: c.SnapshotVersion, Projects: []c.Project{{ID: "p", Name: "unexpected overwrite"}}, Assignments: rows}
+				if _, err := copy.ImportSnapshot(ctx, incoming); !errors.Is(err, c.ErrInvalid) {
+					t.Fatalf("accepted divergent history: %v", err)
+				}
+				p, err := copy.GetProject(ctx, "p")
+				must(err)
+				if p.Name != "Project" {
+					t.Fatal("partial import", p)
+				}
+			}
 			// Older versions permitted a queued assignment on work already marked done.
 			legacy := snapshot
 			legacy.Version = 1
 			legacy.Assignments = []c.Assignment{{ID: "legacy", ProjectID: "p", RoleID: "r", WorkItemID: "w", ExecutionMode: c.ExecutionMCPPull, Status: c.AssignmentQueued, CreatedAt: work.CreatedAt, UpdatedAt: work.UpdatedAt}}
+			legacy.Assignments[0].RoleID = ""
+			orphan := legacy.Assignments[0]
+			orphan.ID, orphan.RoleID = "orphan", "deleted-role"
+			legacy.Assignments = append(legacy.Assignments, orphan)
 			legacy.Evidence = nil
 			_, e = copy.ImportSnapshot(ctx, legacy)
 			must(e)
@@ -216,6 +235,22 @@ func TestScopedCoordination(t *testing.T) {
 			must(e)
 			if _, err := copy.ClaimPullAssignment(ctx, old, "worker"); !errors.Is(err, c.ErrConflict) {
 				t.Fatalf("claimed archived work: %v", err)
+			}
+			if _, err := copy.ClaimAssignmentWithLease(ctx, "p", "legacy", "operator"); !errors.Is(err, c.ErrConflict) {
+				t.Fatalf("leased archived work: %v", err)
+			}
+			viewer, e := c.NewScopedMCPServer(copy, "test", "worker", "p", "alice")
+			must(e)
+			for _, server := range []*c.MCPServer{c.NewMCPServer(copy, "test"), viewer} {
+				args := map[string]any{}
+				if server != viewer {
+					args["project_id"] = "p"
+				}
+				var page struct{ Items []c.Assignment }
+				must(json.Unmarshal(checkTool(t, callTool(ctx, server, "assignments.next", args), true), &page))
+				if len(page.Items) != 0 {
+					t.Fatal("advertised archived work", page.Items)
+				}
 			}
 			invalid := snapshot
 			for i := range invalid.Assignments {
@@ -265,4 +300,86 @@ func TestListPaginationAndNotification(t *testing.T) {
 	}
 	checkTool(t, callTool(ctx, srv, "projects.list", map[string]any{"limit": 201}), false)
 	checkTool(t, callTool(ctx, srv, "projects.list", map[string]any{"cursor": "-1"}), false)
+}
+
+type afterReadStore struct {
+	c.Store
+	afterRead func()
+}
+
+func (s afterReadStore) GetWorkItem(ctx context.Context, project, id string) (c.WorkItem, error) {
+	w, err := s.Store.GetWorkItem(ctx, project, id)
+	s.afterRead()
+	return w, err
+}
+
+func TestCoordinationStoreConsistency(t *testing.T) {
+	for _, backend := range []string{"memory", "sqlite"} {
+		t.Run(backend, func(t *testing.T) {
+			ctx := t.Context()
+			var store c.Store = c.NewMemoryStore()
+			if backend == "sqlite" {
+				db, err := c.OpenSQLiteStore(ctx, filepath.Join(t.TempDir(), "project.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				store = db
+			}
+			s := c.NewService(store)
+			if _, err := s.CreateProject(ctx, c.Project{ID: "p", Name: "Example"}); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"c", "b", "a"} {
+				if _, err := s.CreateRole(ctx, c.Role{ProjectID: "p", ID: id, Name: "Same"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Run("stable role pages", func(t *testing.T) {
+				server := c.NewMCPServer(s, "test")
+				args := map[string]any{"project_id": "p", "limit": 1}
+				for _, want := range []string{"a", "b", "c"} {
+					var page struct {
+						Items []c.Role
+						Next  string `json:"next_cursor"`
+					}
+					if err := json.Unmarshal(checkTool(t, callTool(ctx, server, "roles.list", args), true), &page); err != nil {
+						t.Fatal(err)
+					}
+					if len(page.Items) != 1 || page.Items[0].ID != want {
+						t.Fatalf("want %s, got %+v", want, page)
+					}
+					args["cursor"] = page.Next
+				}
+			})
+			t.Run("done edit after reopen", func(t *testing.T) {
+				w, err := s.CreateWorkItem(ctx, c.WorkItem{ProjectID: "p", ID: "w", Title: "Original", Status: c.WorkStatusDone})
+				if err != nil {
+					t.Fatal(err)
+				}
+				w.Title = "Edit"
+				edited, err := s.UpdateWorkItem(ctx, w)
+				if err != nil {
+					t.Fatal(err)
+				}
+				race := c.NewService(afterReadStore{store, func() {
+					reopen := edited
+					reopen.Status = c.WorkStatusReady
+					if _, err := s.UpdateWorkItem(ctx, reopen); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := s.CreateAssignment(ctx, c.Assignment{ProjectID: "p", WorkItemID: "w", RoleID: "a", ExecutionMode: c.ExecutionMCPPull}); err != nil {
+						t.Fatal(err)
+					}
+				}})
+				edited.Title = "Stale edit"
+				if _, err := race.UpdateWorkItem(ctx, edited); !errors.Is(err, c.ErrConflict) {
+					t.Fatalf("stale edit: %v", err)
+				}
+				if current, err := s.GetWorkItem(ctx, "p", "w"); err != nil || current.Status != c.WorkStatusReady {
+					t.Fatal(current, err)
+				}
+			})
+		})
+	}
 }

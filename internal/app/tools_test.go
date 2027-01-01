@@ -2061,6 +2061,27 @@ hecate:
 		t.Fatalf("structured discovered skills = %+v, want backend", discoverResponse.Result.StructuredContent.Items)
 	}
 	discovered := discoverResponse.Result.StructuredContent.Items[0]
+	for _, tc := range []struct {
+		args    map[string]any
+		wantErr error
+	}{
+		{map[string]any{"limit": 0}, core.ErrInvalid},
+		{map[string]any{"cursor": "-1"}, core.ErrInvalid},
+		{map[string]any{"cursor": "1"}, nil},
+	} {
+		tc.args["project_id"] = projectID
+		page, err := json.Marshal(tc.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := discoverProjectSkills(service)(ctx, page); !errors.Is(err, tc.wantErr) {
+			t.Fatalf("unexpected page result %s: %v", page, err)
+		}
+		stored, err := service.GetProjectSkill(ctx, projectID, discovered.ID)
+		if err != nil || !stored.UpdatedAt.Equal(discovered.UpdatedAt) {
+			t.Fatalf("pagination repeated discovery: %+v, %v", stored, err)
+		}
+	}
 	if strings.Join(discovered.SuggestedTools, ",") != "file.read,git.diff" || discovered.RequiredPermissions.Tools == nil || !*discovered.RequiredPermissions.Tools || discovered.RequiredPermissions.Writes == nil || *discovered.RequiredPermissions.Writes {
 		t.Fatalf("structured discovered skill = %+v, want capability metadata", discovered)
 	}

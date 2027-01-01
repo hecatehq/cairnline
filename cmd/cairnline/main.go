@@ -20,6 +20,10 @@ func main() {
 	worker := flag.String("worker", "", "stable identity for a worker profile")
 	showVersion := flag.Bool("version", false, "print the Cairnline version and exit")
 	flag.Parse()
+	if flag.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "cairnline: unexpected positional arguments (use flags only)")
+		os.Exit(2)
+	}
 
 	if *showVersion {
 		fmt.Fprintf(os.Stdout, "cairnline %s\n", version)

@@ -63,6 +63,8 @@ Read generated IDs from `result.structuredContent.id`. Human-readable text is
 also available. Lists, skill discovery and `assignments.next` return
 `{"items":[]}` when empty. Use `limit` (default 100, maximum 200) and pass
 `next_cursor` back as `cursor` with the same filters until it is absent.
+Ties are ordered by ID. For `skills.discover`, the first page updates the
+registry and continuation pages read it without repeating discovery.
 Pages are offsets into a live list. Use `claim_next` for competing workers.
 
 ### 1. Create A Rootless Project
@@ -395,6 +397,9 @@ Cairnline records intent and provenance. The consuming host still owns:
 ## Run a restricted worker
 
 Start `cairnline -db /tmp/cairnline-quickstart.db -profile worker -project PROJECT_ID -worker worker_1`.
+Use flags only. The CLI rejects positional arguments before opening the database.
+Neither worker discovery nor leased claims admit queued assignments on done
+or cancelled work items.
 Use the same database as the operator. Omit `project_id` and `claimed_by`
 from every worker call. The host fixes both at startup.
 

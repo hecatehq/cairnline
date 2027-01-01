@@ -146,6 +146,11 @@ func (s *MemoryStore) ReplaceAssignment(ctx context.Context, next Assignment, ex
 }
 
 func CheckCloseout(current WorkItem, assignments []Assignment, evidence []Evidence, reviews []Review, handoffs []Handoff) error {
+	// A metadata-only edit of completed work still requires the store's
+	// revision check, but does not repeat the closeout transition.
+	if current.Status == WorkStatusDone {
+		return nil
+	}
 	if workItemClosed(current.Status) {
 		return ErrConflict
 	}

@@ -2334,14 +2334,20 @@ func discoverProjectSkills(service *core.Service) mcp.ToolHandler {
 		if err := json.Unmarshal(raw, &input); err != nil {
 			return mcp.CallToolResult{}, invalidArguments(err)
 		}
-		items, err := service.DiscoverProjectSkills(ctx, input.ProjectID)
+		start, limit, err := parsePage(raw)
 		if err != nil {
 			return mcp.CallToolResult{}, err
 		}
-		items, page, err := paginate(raw, items)
+		// Discovery updates the registry. Continuations only read it.
+		list := service.DiscoverProjectSkills
+		if start > 0 {
+			list = service.ListProjectSkills
+		}
+		items, err := list(ctx, input.ProjectID)
 		if err != nil {
 			return mcp.CallToolResult{}, err
 		}
+		items, page := pageItems(items, start, limit)
 		return mcp.CallToolResult{
 			Content:           mcp.TextContent(formatProjectSkills("Discovered project skills", items)),
 			StructuredContent: page,

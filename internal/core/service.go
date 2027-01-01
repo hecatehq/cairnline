@@ -665,16 +665,14 @@ func (s *Service) UpdateWorkItem(ctx context.Context, input WorkItem) (WorkItem,
 		UpdatedAt:       s.now(),
 	}
 	if item.Status == WorkStatusDone {
-		if existing.Status != WorkStatusDone {
-			if !input.UpdatedAt.IsZero() && !input.UpdatedAt.Equal(existing.UpdatedAt) {
-				return WorkItem{}, ErrConflict
-			}
-			return s.store.CloseWorkItem(ctx, item, existing.UpdatedAt)
-		}
 		// An identical close request after a lost response must not advance the revision.
-		if existing.Title == item.Title && existing.Brief == item.Brief && existing.Priority == item.Priority && existing.OwnerRoleID == item.OwnerRoleID && existing.RootID == item.RootID && slices.Equal(existing.ReviewerRoleIDs, item.ReviewerRoleIDs) {
+		if existing.Status == WorkStatusDone && existing.Title == item.Title && existing.Brief == item.Brief && existing.Priority == item.Priority && existing.OwnerRoleID == item.OwnerRoleID && existing.RootID == item.RootID && slices.Equal(existing.ReviewerRoleIDs, item.ReviewerRoleIDs) {
 			return existing, nil
 		}
+		if !input.UpdatedAt.IsZero() && !input.UpdatedAt.Equal(existing.UpdatedAt) {
+			return WorkItem{}, ErrConflict
+		}
+		return s.store.CloseWorkItem(ctx, item, existing.UpdatedAt)
 	}
 	return s.store.UpdateWorkItem(ctx, item)
 }
@@ -807,9 +805,19 @@ func (s *Service) ListCompatibleAssignments(ctx context.Context, projectID strin
 	if err != nil {
 		return nil, err
 	}
+	closed := make(map[string]bool)
+	if status == AssignmentQueued && len(items) > 0 {
+		work, err := s.store.ListWorkItems(ctx, projectID)
+		if err != nil {
+			return nil, err
+		}
+		for _, w := range work {
+			closed[w.ID] = workItemClosed(w.Status)
+		}
+	}
 	var out []Assignment
 	for _, item := range items {
-		if item.Status != status {
+		if item.Status != status || closed[item.WorkItemID] {
 			continue
 		}
 		if !containsStringValue(executionModes, item.ExecutionMode) {

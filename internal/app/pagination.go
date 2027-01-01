@@ -21,23 +21,36 @@ func pagedSchema(schema json.RawMessage) json.RawMessage {
 	return out
 }
 
-func paginate[T any](raw json.RawMessage, items []T) ([]T, map[string]any, error) {
+func parsePage(raw json.RawMessage) (start, limit int, err error) {
 	input := struct {
 		Limit  int     `json:"limit"`
 		Cursor *string `json:"cursor"`
 	}{Limit: 100}
 	if len(raw) > 0 && json.Unmarshal(raw, &input) != nil || input.Limit < 1 || input.Limit > 200 {
-		return nil, nil, core.ErrInvalid
+		return 0, 0, core.ErrInvalid
 	}
-	start := 0
 	if input.Cursor != nil {
 		offset, err := strconv.ParseUint(*input.Cursor, 10, 31)
 		if err != nil {
-			return nil, nil, core.ErrInvalid
+			return 0, 0, core.ErrInvalid
 		}
-		start = min(len(items), int(offset))
+		start = int(offset)
 	}
-	end := min(len(items), start+input.Limit)
+	return start, input.Limit, nil
+}
+
+func paginate[T any](raw json.RawMessage, items []T) ([]T, map[string]any, error) {
+	start, limit, err := parsePage(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	page, result := pageItems(items, start, limit)
+	return page, result, nil
+}
+
+func pageItems[T any](items []T, start, limit int) ([]T, map[string]any) {
+	start = min(len(items), start)
+	end := min(len(items), start+limit)
 	if items == nil {
 		items = []T{}
 	}
@@ -45,5 +58,5 @@ func paginate[T any](raw json.RawMessage, items []T) ([]T, map[string]any, error
 	if end < len(items) {
 		page["next_cursor"] = strconv.Itoa(end)
 	}
-	return items[start:end], page, nil
+	return items[start:end], page
 }

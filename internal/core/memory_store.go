@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -63,7 +64,7 @@ func (s *MemoryStore) ListProjects(ctx context.Context) ([]Project, error) {
 		items = append(items, item)
 	}
 	slices.SortFunc(items, func(a, b Project) int {
-		return b.UpdatedAt.Compare(a.UpdatedAt)
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), compareString(a.ID, b.ID))
 	})
 	return items, nil
 }
@@ -208,7 +209,7 @@ func (s *MemoryStore) ListWorkItems(ctx context.Context, projectID string) ([]Wo
 		items = append(items, item)
 	}
 	slices.SortFunc(items, func(a, b WorkItem) int {
-		return b.UpdatedAt.Compare(a.UpdatedAt)
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), compareString(a.ID, b.ID))
 	})
 	return items, nil
 }
@@ -310,7 +311,7 @@ func (s *MemoryStore) ListRoles(ctx context.Context, projectID string) ([]Role, 
 		items = append(items, item)
 	}
 	slices.SortFunc(items, func(a, b Role) int {
-		return compareString(a.Name, b.Name)
+		return cmp.Or(compareString(a.Name, b.Name), compareString(a.ID, b.ID))
 	})
 	return items, nil
 }
@@ -387,7 +388,7 @@ func (s *MemoryStore) ListAssignments(ctx context.Context, projectID string) ([]
 		items = append(items, cloneAssignment(item))
 	}
 	slices.SortFunc(items, func(a, b Assignment) int {
-		return b.UpdatedAt.Compare(a.UpdatedAt)
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), compareString(a.ID, b.ID))
 	})
 	return items, nil
 }
@@ -453,9 +454,7 @@ func (s *MemoryStore) RestoreAssignmentSnapshot(ctx context.Context, assignment 
 	if _, ok := s.workItems[assignment.ProjectID][assignment.WorkItemID]; !ok {
 		return Assignment{}, ErrNotFound
 	}
-	if _, ok := s.roles[assignment.ProjectID][assignment.RoleID]; !ok {
-		return Assignment{}, ErrNotFound
-	}
+	// Historical assignments can outlive their role.
 	if s.assignments[assignment.ProjectID] == nil {
 		s.assignments[assignment.ProjectID] = make(map[string]Assignment)
 	}
@@ -584,7 +583,10 @@ func (s *MemoryStore) ClaimAssignmentWithLease(ctx context.Context, projectID, i
 	if !ok {
 		return Assignment{}, ErrNotFound
 	}
-	if len(pullRevision) > 0 && (item.ExecutionMode != ExecutionMCPPull || !item.UpdatedAt.Equal(pullRevision[0]) || workItemClosed(s.workItems[projectID][item.WorkItemID].Status)) {
+	if workItemClosed(s.workItems[projectID][item.WorkItemID].Status) {
+		return Assignment{}, ErrConflict
+	}
+	if len(pullRevision) > 0 && (item.ExecutionMode != ExecutionMCPPull || !item.UpdatedAt.Equal(pullRevision[0])) {
 		return Assignment{}, ErrConflict
 	}
 	if item.Status != AssignmentQueued {
@@ -1065,7 +1067,7 @@ func (s *MemoryStore) ListEvidence(ctx context.Context, projectID, workItemID st
 		}
 	}
 	slices.SortFunc(items, func(a, b Evidence) int {
-		return b.UpdatedAt.Compare(a.UpdatedAt)
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), compareString(a.ID, b.ID))
 	})
 	return items, nil
 }
@@ -1124,7 +1126,7 @@ func (s *MemoryStore) ListReviews(ctx context.Context, projectID, workItemID str
 		}
 	}
 	slices.SortFunc(items, func(a, b Review) int {
-		return b.UpdatedAt.Compare(a.UpdatedAt)
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), compareString(a.ID, b.ID))
 	})
 	return items, nil
 }
@@ -1185,7 +1187,7 @@ func (s *MemoryStore) ListHandoffs(ctx context.Context, projectID, workItemID st
 		}
 	}
 	slices.SortFunc(items, func(a, b Handoff) int {
-		return b.UpdatedAt.Compare(a.UpdatedAt)
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), compareString(a.ID, b.ID))
 	})
 	return items, nil
 }
@@ -1614,7 +1616,7 @@ func compareMemoryEntries(a, b MemoryEntry) int {
 		return 1
 	}
 	if !a.UpdatedAt.Equal(b.UpdatedAt) {
-		return b.UpdatedAt.Compare(a.UpdatedAt)
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), compareString(a.ID, b.ID))
 	}
 	if a.Title != b.Title {
 		return compareStrings(a.Title, b.Title)
@@ -1627,7 +1629,7 @@ func compareMemoryCandidates(a, b MemoryCandidate) int {
 		return memoryCandidateSortRank(a.Status) - memoryCandidateSortRank(b.Status)
 	}
 	if !a.UpdatedAt.Equal(b.UpdatedAt) {
-		return b.UpdatedAt.Compare(a.UpdatedAt)
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), compareString(a.ID, b.ID))
 	}
 	if a.Title != b.Title {
 		return compareStrings(a.Title, b.Title)
@@ -1767,7 +1769,7 @@ func (s *MemoryStore) ListAssistantProposals(ctx context.Context, projectID stri
 		items = append(items, cloneAssistantProposalRecord(item))
 	}
 	slices.SortFunc(items, func(a, b AssistantProposalRecord) int {
-		return b.UpdatedAt.Compare(a.UpdatedAt)
+		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), compareString(a.ID, b.ID))
 	})
 	return items, nil
 }

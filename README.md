@@ -393,7 +393,10 @@ if err != nil {
 
 Snapshot import is additive/upsert. It does not delete records that are absent
 from the snapshot, does not replay assistant proposal actions, and is not
-exposed as an MCP bulk mutation tool.
+exposed as an MCP bulk mutation tool. Run imports offline. Before writing,
+Cairnline checks the combined assignment history for conflicting replacements,
+including successors present only in the destination. Historical assignments
+can still reference a deleted role.
 
 An embedding host can also build the MCP server from the root package instead of
 shelling out to the stdio binary. `cairnline.NewMCPServer(service, version)`

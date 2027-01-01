@@ -473,7 +473,7 @@ func (s *Store) assignmentRoleForeignKeyExists(ctx context.Context) (bool, error
 }
 
 func (s *Store) ListProjects(ctx context.Context) ([]core.Project, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, description, roots_json, default_root_id, context_sources_json, created_at, updated_at FROM projects ORDER BY updated_at DESC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, description, roots_json, default_root_id, context_sources_json, created_at, updated_at FROM projects ORDER BY updated_at DESC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -654,7 +654,7 @@ func (s *Store) ListWorkItems(ctx context.Context, projectID string) ([]core.Wor
 	if err := s.requireProject(ctx, projectID); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT project_id, id, title, brief, status, priority, owner_role_id, reviewer_role_ids_json, root_id, created_at, updated_at FROM work_items WHERE project_id = ? ORDER BY updated_at DESC`, projectID)
+	rows, err := s.db.QueryContext(ctx, `SELECT project_id, id, title, brief, status, priority, owner_role_id, reviewer_role_ids_json, root_id, created_at, updated_at FROM work_items WHERE project_id = ? ORDER BY updated_at DESC, id ASC`, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -746,7 +746,7 @@ func (s *Store) ListRoles(ctx context.Context, projectID string) ([]core.Role, e
 	if err := s.requireProject(ctx, projectID); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT project_id, id, name, description, instructions, default_skill_ids_json, default_execution_mode FROM roles WHERE project_id = ? ORDER BY name ASC`, projectID)
+	rows, err := s.db.QueryContext(ctx, `SELECT project_id, id, name, description, instructions, default_skill_ids_json, default_execution_mode FROM roles WHERE project_id = ? ORDER BY name ASC, id ASC`, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -812,7 +812,7 @@ func (s *Store) ListAssignments(ctx context.Context, projectID string) ([]core.A
 	if err := s.requireProject(ctx, projectID); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, assignmentSelectSQL+` WHERE project_id = ? ORDER BY updated_at DESC`, projectID)
+	rows, err := s.db.QueryContext(ctx, assignmentSelectSQL+` WHERE project_id = ? ORDER BY updated_at DESC, id ASC`, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -891,9 +891,7 @@ func (s *Store) RestoreAssignmentSnapshot(ctx context.Context, assignment core.A
 	if err := s.requireWorkItem(ctx, assignment.ProjectID, assignment.WorkItemID); err != nil {
 		return core.Assignment{}, err
 	}
-	if err := s.requireRole(ctx, assignment.ProjectID, assignment.RoleID); err != nil {
-		return core.Assignment{}, err
-	}
+	// Historical assignments can outlive their role.
 	desiredAgent, err := encodeJSON(assignment.DesiredAgent)
 	if err != nil {
 		return core.Assignment{}, err
@@ -980,16 +978,18 @@ func (s *Store) ClaimAssignmentWithLease(ctx context.Context, projectID, id, cla
 	if err != nil {
 		return core.Assignment{}, err
 	}
-	if len(pullRevision) > 0 {
-		var status string
-		err := tx.QueryRowContext(ctx, `SELECT status FROM work_items WHERE project_id=? AND id=?`, projectID, current.WorkItemID).Scan(&status)
-		if err != nil || current.ExecutionMode != core.ExecutionMCPPull || !current.UpdatedAt.Equal(pullRevision[0]) || status == core.WorkStatusDone || status == "cancelled" {
-			_ = tx.Rollback()
-			if err != nil {
-				return core.Assignment{}, mapSQLiteReadError(err)
-			}
-			return core.Assignment{}, core.ErrConflict
-		}
+	var status string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM work_items WHERE project_id=? AND id=?`, projectID, current.WorkItemID).Scan(&status); err != nil {
+		_ = tx.Rollback()
+		return core.Assignment{}, mapSQLiteReadError(err)
+	}
+	if status == core.WorkStatusDone || status == "cancelled" {
+		_ = tx.Rollback()
+		return core.Assignment{}, core.ErrConflict
+	}
+	if len(pullRevision) > 0 && (current.ExecutionMode != core.ExecutionMCPPull || !current.UpdatedAt.Equal(pullRevision[0])) {
+		_ = tx.Rollback()
+		return core.Assignment{}, core.ErrConflict
 	}
 	if current.Status != core.AssignmentQueued {
 		_ = tx.Rollback()
@@ -1689,7 +1689,7 @@ func (s *Store) ListEvidence(ctx context.Context, projectID, workItemID string) 
 	return listRows(ctx, s.db, evidenceForWorkSQL, scanEvidence, projectID, workItemID)
 }
 
-const evidenceForWorkSQL = `SELECT project_id, id, work_item_id, assignment_id, title, body, locator, source_kind, external_id, provider, trust_label, created_at, updated_at FROM evidence WHERE project_id = ? AND work_item_id = ? ORDER BY updated_at DESC`
+const evidenceForWorkSQL = `SELECT project_id, id, work_item_id, assignment_id, title, body, locator, source_kind, external_id, provider, trust_label, created_at, updated_at FROM evidence WHERE project_id = ? AND work_item_id = ? ORDER BY updated_at DESC, id ASC`
 
 func (s *Store) GetEvidence(ctx context.Context, projectID, workItemID, id string) (core.Evidence, error) {
 	if err := s.requireWorkItem(ctx, projectID, workItemID); err != nil {
@@ -1745,7 +1745,7 @@ func (s *Store) ListReviews(ctx context.Context, projectID, workItemID string) (
 	return listRows(ctx, s.db, reviewForWorkSQL, scanReview, projectID, workItemID)
 }
 
-const reviewForWorkSQL = `SELECT project_id, id, work_item_id, assignment_id, reviewer_role_id, title, body, verdict, risk, status, created_at, updated_at FROM reviews WHERE project_id = ? AND work_item_id = ? ORDER BY updated_at DESC`
+const reviewForWorkSQL = `SELECT project_id, id, work_item_id, assignment_id, reviewer_role_id, title, body, verdict, risk, status, created_at, updated_at FROM reviews WHERE project_id = ? AND work_item_id = ? ORDER BY updated_at DESC, id ASC`
 
 func (s *Store) GetReview(ctx context.Context, projectID, workItemID, id string) (core.Review, error) {
 	if err := s.requireWorkItem(ctx, projectID, workItemID); err != nil {
@@ -1788,7 +1788,7 @@ func (s *Store) ListHandoffs(ctx context.Context, projectID, workItemID string) 
 	return listRows(ctx, s.db, handoffForWorkSQL, scanHandoff, projectID, workItemID)
 }
 
-const handoffForWorkSQL = handoffSelectSQL + ` WHERE project_id = ? AND work_item_id = ? ORDER BY updated_at DESC`
+const handoffForWorkSQL = handoffSelectSQL + ` WHERE project_id = ? AND work_item_id = ? ORDER BY updated_at DESC, id ASC`
 
 func (s *Store) GetHandoff(ctx context.Context, projectID, workItemID, id string) (core.Handoff, error) {
 	if err := s.requireWorkItem(ctx, projectID, workItemID); err != nil {
@@ -2388,7 +2388,7 @@ func (s *Store) ListAssistantProposals(ctx context.Context, projectID string) ([
 		query += ` WHERE project_id = ?`
 		args = append(args, projectID)
 	}
-	query += ` ORDER BY updated_at DESC`
+	query += ` ORDER BY updated_at DESC, id ASC`
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
